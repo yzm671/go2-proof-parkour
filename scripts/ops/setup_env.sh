@@ -61,26 +61,28 @@ python --version
 echo "[3/7] Installing IsaacLab 3.0 (ovphysx + viser) + LocoLab + Z_RL..."
 bash "${RUNTIME_DIR}/LocoLab/install.sh" "${RUNTIME_DIR}/IsaacLab" "${RUNTIME_DIR}/z_rl"
 
-echo "[4/7] Installing proof_parkour and z_rl_proof..."
+echo "[4/7] Installing proof_parkour, z_rl_proof, and opencv-python-headless..."
 uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" --no-deps \
     -e "${REPO_DIR}/source/proof_parkour" \
     -e "${REPO_DIR}/source/z_rl_proof"
+uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" opencv-python-headless
 
 echo "[5/7] Checking host NVIDIA driver vs PyTorch CUDA build..."
 DRV_MAJOR="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n 1 | cut -d. -f1 || echo 0)"
 echo "  Detected NVIDIA driver major version: ${DRV_MAJOR}"
 if [[ "${DRV_MAJOR}" -gt 0 && "${DRV_MAJOR}" -lt 580 ]]; then
-    echo "  Driver < 580 (CUDA 12.x): switching torch/torchvision to cu128 wheels..."
+    echo "  Driver < 580 (CUDA 12.x): switching torch/torchvision to cu128 and warp-lang to 1.17.0..."
     uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" \
         --index-url https://download.pytorch.org/whl/cu128 \
         --extra-index-url https://pypi.org/simple \
         --index-strategy unsafe-best-match \
         "torch==2.11.0+cu128" "torchvision==0.26.0+cu128"
+    uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" "warp-lang==1.17.0"
 else
     echo "  Driver >= 580: keeping lockfile cu130 PyTorch wheels."
 fi
 
-echo "[6/7] Patching any hardcoded /tmp/IsaacLab paths inside local IsaacLab checkout..."
+echo "[6/7] Patching /tmp/IsaacLab hardcodes and IsaacLab 3.1 isaaclab_physx->isaaclab_ov shim..."
 python - "${RUNTIME_DIR}/IsaacLab" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -95,6 +97,47 @@ for p in root.rglob("*.py"):
         p.write_text(new_text, encoding="utf-8")
         patched.append(str(p))
 print(f"Patched /tmp/IsaacLab in {len(patched)} files:", patched)
+
+shim = root / "source/isaaclab_isaacsim/isaaclab_physx/__init__.py"
+if shim.exists():
+    txt = shim.read_text(encoding="utf-8")
+    old = '        module = importlib.import_module("isaaclab_isaacsim" + spec.name[len("isaaclab_physx") :])'
+    new = '''        suffix = spec.name[len("isaaclab_physx") :]
+        try:
+            module = importlib.import_module("isaaclab_isaacsim" + suffix)
+        except ModuleNotFoundError:
+            module = importlib.import_module("isaaclab_ov" + suffix)'''
+    if old in txt:
+        shim.write_text(txt.replace(old, new, 1), encoding="utf-8")
+        print("Patched isaaclab_physx->isaaclab_ov compatibility shim.")
+
+locolab_phys = root.parent / "LocoLab/source/locolab/locolab/utils/physics.py"
+if locolab_phys.exists():
+    txt = locolab_phys.read_text(encoding="utf-8")
+    old_imp = "from isaaclab.physics import PhysxAutoCfg"
+    if old_imp in txt and "except ImportError:" not in txt:
+        txt = txt.replace(
+            old_imp,
+            "try:\n    from isaaclab.physics import PhysxAutoCfg\nexcept ImportError:\n    PhysxAutoCfg = None",
+            1,
+        )
+    old_field = "    physx: PhysxAutoCfg = PhysxAutoCfg(isaacsim_physx=isaacsim_physx, ovphysx=ovphysx)"
+    if old_field in txt:
+        txt = txt.replace(
+            old_field,
+            "    physx: OvPhysxCfg = OvPhysxCfg(gpu_max_rigid_patch_count=2**16) if PhysxAutoCfg is None else PhysxAutoCfg(isaacsim_physx=isaacsim_physx, ovphysx=ovphysx)",
+            1,
+        )
+    old_loop = "        for backend in (physics.isaacsim_physx, physics.ovphysx, physics.physx.isaacsim_physx, physics.physx.ovphysx):"
+    if old_loop in txt:
+        txt = txt.replace(
+            old_loop,
+            '        _backends = [physics.isaacsim_physx, physics.ovphysx, physics.physx]\n        if hasattr(physics.physx, "isaacsim_physx"):\n            _backends.extend([physics.physx.isaacsim_physx, physics.physx.ovphysx])\n        for backend in _backends:',
+            1,
+        )
+    txt = txt.replace("            ls_parallel=True,\n", "")
+    locolab_phys.write_text(txt, encoding="utf-8")
+    print("Patched LocoLab physics.py for IsaacLab 3.1 compatibility.")
 PY
 
 echo "[7/7] Installing env.sh and running CPU-only import verification..."
