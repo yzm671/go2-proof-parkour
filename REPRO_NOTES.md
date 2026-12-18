@@ -21,5 +21,5 @@ Based on [syw-robotics/proof-loco](https://github.com/syw-robotics/proof-loco) (
 4. **Stage 2 (Teacher Parkour)**: `Proof-Heightmap-Parkour-PPO-Go2`, `4096` envs, `8500` iters, `--resume`.
 5. **Stage 3 (Student Vision Distillation, 30° D435i)**:
    - GRU student: `Proof-Vision-Parkour-Distill-Go2`, `4096` envs, `10000` iters.
-   - RSSM student: `Parkour-Vision-Parkour-RSSM-Distill-Go2`, `4096` envs, `10000` iters.
+   - RSSM student: `Proof-Vision-Parkour-RSSM-Distill-Go2`, `4096` envs, `10000` iters.
 6. **ONNX Export**: `export_student` exports `depth_encoder.onnx` + `actor.onnx` (and combined policy) for onboard deployment.

@@ -96,7 +96,7 @@ case "${STAGE}" in
         TEACHER_CKPT="$1"
         shift
         exec python scripts/z_rl/train.py \
-            --task Parkour-Vision-Parkour-RSSM-Distill-Go2 \
+            --task Proof-Vision-Parkour-RSSM-Distill-Go2 \
             --physics ovphysx \
             --num_envs 4096 \
             --max_iterations 10000 \
