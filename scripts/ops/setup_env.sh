@@ -62,7 +62,7 @@ echo "[3/7] Installing IsaacLab 3.0 (ovphysx + viser) + LocoLab + Z_RL..."
 bash "${RUNTIME_DIR}/LocoLab/install.sh" "${RUNTIME_DIR}/IsaacLab" "${RUNTIME_DIR}/z_rl"
 
 echo "[4/7] Installing proof_parkour and z_rl_proof..."
-uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" \
+uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" --no-deps \
     -e "${REPO_DIR}/source/proof_parkour" \
     -e "${REPO_DIR}/source/z_rl_proof"
 

@@ -10,7 +10,7 @@ license = { text = "BSD-3-Clause" }
 requires-python = ">=3.10"
 dependencies = [
     "locolab",
-    "assetx @ git+https://github.com/btx0424/assetx.git",
+    "assetx @ git+https://github.com/syw-robotics/assetx.git",
 ]
 
 [project.entry-points."locolab.tasks"]

@@ -34,16 +34,26 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-4}"
 
-# 3. Prioritize venv CUDA/cuDNN/torch libs + PROOF dynamic-batch CNN fix
+# 3. Prioritize venv CUDA/cuDNN/torch libs matching torch CUDA major + PROOF CNN fix
 if [[ -x "${VIRTUAL_ENV}/bin/python" ]]; then
     CURRENT_PY_ENV_SITE="$("${VIRTUAL_ENV}/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    _torch_cuda_major="$("${VIRTUAL_ENV}/bin/python" -c 'import torch; print((torch.version.cuda or "").split(".")[0])' 2>/dev/null || echo "")"
     _extra_ld=""
-    for _d in \
-        "${CURRENT_PY_ENV_SITE}/nvidia/cudnn/lib" \
-        "${CURRENT_PY_ENV_SITE}/nvidia/cuda_runtime/lib" \
-        "${CURRENT_PY_ENV_SITE}/nvidia/cu12/lib" \
-        "${CURRENT_PY_ENV_SITE}/nvidia/cu13/lib" \
-        "${CURRENT_PY_ENV_SITE}/torch/lib"; do
+    if [[ "${_torch_cuda_major}" == "12" ]]; then
+        _cand_dirs=(
+            "${CURRENT_PY_ENV_SITE}/nvidia/cudnn/lib"
+            "${CURRENT_PY_ENV_SITE}/nvidia/cuda_runtime/lib"
+            "${CURRENT_PY_ENV_SITE}/nvidia/cu12/lib"
+            "${CURRENT_PY_ENV_SITE}/torch/lib"
+        )
+    else
+        _cand_dirs=(
+            "${CURRENT_PY_ENV_SITE}/nvidia/cudnn/lib"
+            "${CURRENT_PY_ENV_SITE}/nvidia/cu13/lib"
+            "${CURRENT_PY_ENV_SITE}/torch/lib"
+        )
+    fi
+    for _d in "${_cand_dirs[@]}"; do
         if [[ -d "${_d}" ]]; then
             _extra_ld="${_extra_ld:+${_extra_ld}:}${_d}"
         fi
@@ -51,6 +61,7 @@ if [[ -x "${VIRTUAL_ENV}/bin/python" ]]; then
     if [[ -n "${_extra_ld}" ]]; then
         export LD_LIBRARY_PATH="${_extra_ld}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
     fi
+    unset _torch_cuda_major _cand_dirs _d _extra_ld
 fi
 export TORCH_CUDNN_V8_API_DISABLED=1
 
