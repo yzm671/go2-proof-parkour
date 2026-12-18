@@ -53,8 +53,7 @@ class VanillaHeightmapParkourPPORunnerCfg(ZRlOnPolicyRunnerCfg):
         lam=0.95,
         value_loss_coef=1.0,
         entropy_coef=0.01,
-        entropy_coef_decay={ "start_iter": 5000, "interval": 100,
-                            "factor": 0.99, "end_coef": 0.005 },
+        # entropy_coef_decay removed in upstream z_rl main (c91193a)
         learning_rate=1.0e-3,
         max_grad_norm=1.0,
         use_muon=True,
