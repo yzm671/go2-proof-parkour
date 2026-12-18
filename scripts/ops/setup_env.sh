@@ -72,10 +72,10 @@ echo "  Detected NVIDIA driver major version: ${DRV_MAJOR}"
 if [[ "${DRV_MAJOR}" -gt 0 && "${DRV_MAJOR}" -lt 580 ]]; then
     echo "  Driver < 580 (CUDA 12.x): switching torch/torchvision to cu128 wheels..."
     uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" \
-        --reinstall \
         --index-url https://download.pytorch.org/whl/cu128 \
         --extra-index-url https://pypi.org/simple \
-        torch==2.11.0 torchvision==0.26.0
+        --index-strategy unsafe-best-match \
+        "torch==2.11.0+cu128" "torchvision==0.26.0+cu128"
 else
     echo "  Driver >= 580: keeping lockfile cu130 PyTorch wheels."
 fi
