@@ -71,13 +71,14 @@ echo "[5/7] Checking host NVIDIA driver vs PyTorch CUDA build..."
 DRV_MAJOR="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n 1 | cut -d. -f1 || echo 0)"
 echo "  Detected NVIDIA driver major version: ${DRV_MAJOR}"
 if [[ "${DRV_MAJOR}" -gt 0 && "${DRV_MAJOR}" -lt 580 ]]; then
-    echo "  Driver < 580 (CUDA 12.x): switching torch/torchvision to cu128 and warp-lang to 1.17.0..."
+    echo "  Driver < 580 (CUDA 12.x): switching torch/torchvision to cu128 and warp-lang to 1.20.1+cu12..."
     uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" \
         --index-url https://download.pytorch.org/whl/cu128 \
         --extra-index-url https://pypi.org/simple \
         --index-strategy unsafe-best-match \
         "torch==2.11.0+cu128" "torchvision==0.26.0+cu128"
-    uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" "warp-lang==1.17.0"
+    uv pip install --python "${RUNTIME_DIR}/.venv/bin/python" \
+        "https://github.com/NVIDIA/warp/releases/download/v1.20.1/warp_lang-1.20.1%2Bcu12-py3-none-manylinux_2_28_x86_64.whl"
 else
     echo "  Driver >= 580: keeping lockfile cu130 PyTorch wheels."
 fi
@@ -138,6 +139,21 @@ if locolab_phys.exists():
     txt = txt.replace("            ls_parallel=True,\n", "")
     locolab_phys.write_text(txt, encoding="utf-8")
     print("Patched LocoLab physics.py for IsaacLab 3.1 compatibility.")
+
+locolab_sensors = root.parent / "LocoLab/source/locolab/locolab/assets/sensors"
+if locolab_sensors.exists():
+    for p in locolab_sensors.rglob("*.py"):
+        t = p.read_text(encoding="utf-8", errors="ignore")
+        orig = t
+        t = t.replace("def __new__(cls, cfg):", "def __new__(cls, cfg, *args, **kwargs):")
+        t = t.replace("return sensor_class(cfg)", "return sensor_class(cfg, *args, **kwargs)")
+        t = t.replace("return cls.resolve_class()(cfg)", "return cls.resolve_class()(cfg, *args, **kwargs)")
+        t = t.replace(")(cfg)", ")(cfg, *args, **kwargs)")
+        t = t.replace("def __init__(self, cfg: VolumePointsCfg):", "def __init__(self, cfg: VolumePointsCfg, *args, **kwargs):")
+        t = t.replace("super().__init__(cfg)", "super().__init__(cfg, *args, **kwargs)")
+        if t != orig:
+            p.write_text(t, encoding="utf-8")
+            print("Patched sensor signature:", p.name)
 PY
 
 echo "[7/7] Installing env.sh and running CPU-only import verification..."

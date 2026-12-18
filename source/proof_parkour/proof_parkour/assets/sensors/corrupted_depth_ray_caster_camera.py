@@ -28,9 +28,9 @@ def depth_corruption_marker_indices(
 class CorruptedDepthRayCasterCamera:
     """Construct corruption markers on the active noisy ray-camera backend."""
 
-    def __new__(cls, cfg):
+    def __new__(cls, cfg, *args, **kwargs):
         sensor_class = type(cls.__name__, (_CorruptedDepthMixin, NoisyRayCasterCamera.resolve_class()), {})
-        return sensor_class(cfg)
+        return sensor_class(cfg, *args, **kwargs)
 
 
 class _CorruptedDepthMixin:
