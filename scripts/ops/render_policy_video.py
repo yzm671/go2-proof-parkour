@@ -231,7 +231,7 @@ def main():
     launch_args, _ = lparser.parse_known_args(["--physics", args.physics, "--device", args.device])
 
     env_cfg, agent_cfg = resolve_task_config(args.task, "z_rl_cfg_entry_point")
-    env_cfg = apply_mdp_backend(env_cfg, "auto")
+    env_cfg = apply_mdp_backend(env_cfg, "torch")
     env_cfg.seed = args.seed
     env_cfg.sim.device = args.device
     env_cfg.scene.num_envs = args.num_envs
@@ -263,7 +263,7 @@ def main():
         env_cfg.events.resample_exterio_latent_mask.params["probability"] = 0.0
 
     with launch_simulation(env_cfg, launch_args):
-        env = make_mdp_env(args.task, env_cfg, "auto")
+        env = make_mdp_env(args.task, env_cfg, "torch")
         env = wrap_z_rl_env(env, clip_actions=agent_cfg.clip_actions)
 
         if agent_cfg.class_name == "OnPolicyRunner":
