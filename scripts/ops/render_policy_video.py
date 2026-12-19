@@ -212,6 +212,8 @@ def crop_terrain_mesh(full_mesh, traj_xyz, margin: float = 3.5):
 
 def main():
     args = parse_args()
+    # Clear CLI args before Hydra's resolve_task_config inspects sys.argv
+    sys.argv = [sys.argv[0]]
 
     # Run ovphysx rollout first
     import numpy as np
