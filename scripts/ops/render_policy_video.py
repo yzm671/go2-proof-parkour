@@ -232,6 +232,8 @@ def main():
 
     env_cfg, agent_cfg = resolve_task_config(args.task, "z_rl_cfg_entry_point")
     env_cfg = apply_mdp_backend(env_cfg, "torch")
+    if hasattr(env_cfg.sim.physics, args.physics):
+        env_cfg.sim.physics = getattr(env_cfg.sim.physics, args.physics)
     env_cfg.seed = args.seed
     env_cfg.sim.device = args.device
     env_cfg.scene.num_envs = args.num_envs
@@ -256,11 +258,9 @@ def main():
     if hasattr(env_cfg.scene.terrain, "virtual_obstacles") and env_cfg.scene.terrain.virtual_obstacles:
         for vo in env_cfg.scene.terrain.virtual_obstacles.values():
             vo.debug_vis = False
-    # Disable random velocity pushes & exteroceptive blind masking so showcase reflects nominal parkour skill
+    # Disable random velocity pushes so showcase reflects nominal parkour skill
     if hasattr(env_cfg.events, "push_robot_by_setting_velocity"):
         env_cfg.events.push_robot_by_setting_velocity = None
-    if hasattr(env_cfg.events, "resample_exterio_latent_mask"):
-        env_cfg.events.resample_exterio_latent_mask.params["probability"] = 0.0
 
     with launch_simulation(env_cfg, launch_args):
         env = make_mdp_env(args.task, env_cfg, "torch")
