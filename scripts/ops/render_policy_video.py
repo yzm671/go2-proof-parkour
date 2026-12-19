@@ -546,9 +546,10 @@ def main():
         str(out_path),
         fps=50,
         codec="libx264",
-        quality=8,
+        quality=7,
         pixelformat="yuv420p",
         macro_block_size=16,
+        ffmpeg_params=["-threads", "4", "-preset", "fast", "-movflags", "+faststart"],
     )
     banner_h = 32
     for t in range(args.steps):
