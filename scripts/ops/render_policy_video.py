@@ -39,6 +39,7 @@ def parse_args():
     p.add_argument("--num_envs", type=int, default=24, help="Parallel play envs to pick best per terrain.")
     p.add_argument("--level_min", type=int, default=3, help="Min terrain difficulty row (0..9).")
     p.add_argument("--level_max", type=int, default=6, help="Max terrain difficulty row (0..9).")
+    p.add_argument("--ood_step", type=int, default=-1, help="Optional step (>=0) to inject full depth blackout demo.")
     p.add_argument("--output", type=str, required=True, help="Output MP4 path.")
     p.add_argument("--physics", type=str, default="ovphysx")
     p.add_argument("--device", type=str, default="cuda:0")
@@ -256,6 +257,13 @@ def main():
     env_cfg.scene.terrain.retain_mesh = True
     # Turn off debug vis markers for headless speed
     env_cfg.scene.height_scanner.debug_vis = False
+    if hasattr(env_cfg.scene, "depth_camera") and env_cfg.scene.depth_camera is not None:
+        env_cfg.scene.depth_camera.debug_vis = False
+        np_cfg = getattr(env_cfg.scene.depth_camera, "noise_pipeline", None)
+        if isinstance(np_cfg, dict) and "depth_corruption" in np_cfg:
+            np_cfg["depth_corruption"].enabled = False
+    if hasattr(env_cfg.events, "enable_depth_dropout_on_non_parkour"):
+        env_cfg.events.enable_depth_dropout_on_non_parkour = None
     if hasattr(env_cfg.scene, "feet_volume_points") and env_cfg.scene.feet_volume_points is not None:
         env_cfg.scene.feet_volume_points.debug_vis = False
     if hasattr(env_cfg.scene.terrain, "virtual_obstacles") and env_cfg.scene.terrain.virtual_obstacles:
@@ -265,6 +273,7 @@ def main():
     if hasattr(env_cfg.events, "push_robot_by_setting_velocity"):
         env_cfg.events.push_robot_by_setting_velocity = None
 
+    is_student = False
     with launch_simulation(env_cfg, launch_args):
         env = make_mdp_env(args.task, env_cfg, "torch")
         env = wrap_z_rl_env(env, clip_actions=agent_cfg.clip_actions)
@@ -273,8 +282,15 @@ def main():
             runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
         else:
             runner = DistillationRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
+            is_student = True
         runner.load(args.checkpoint)
         policy = runner.get_inference_policy(device=env.unwrapped.device)
+        student_ctx_mod = None
+        if is_student:
+            cand = policy if hasattr(policy, "forward_with_context") else getattr(runner.alg, "student", None)
+            if cand is not None and hasattr(cand, "forward_with_context"):
+                student_ctx_mod = cand
+                student_ctx_mod.eval()
 
         # Assign envs evenly across selected terrains & mid-high levels (level_min..level_max)
         terrain = env.unwrapped.scene.terrain
@@ -288,7 +304,14 @@ def main():
 
         # Force reset so robots spawn cleanly at assigned origins & levels
         env.unwrapped.reset()
-        policy.reset()
+        terrain.terrain_types[:] = env_cols
+        terrain.terrain_levels[:] = env_levels
+        terrain.env_origins[:] = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types]
+        env.unwrapped.reset()
+        if student_ctx_mod is not None:
+            student_ctx_mod.reset()
+        else:
+            policy.reset()
         obs = env.get_observations()
 
         robot = env.unwrapped.scene["robot"]
@@ -300,18 +323,45 @@ def main():
         joint_pos_hist = np.zeros((args.steps, num_envs, len(joint_names)), dtype=np.float32)
         vel_x_hist = np.zeros((args.steps, num_envs), dtype=np.float32)
         cmd_x_hist = np.zeros((args.steps, num_envs), dtype=np.float32)
+        has_depth = "depth_image" in obs
+        def _latest_depth_2d(dt):
+            d = dt[:, -1]
+            if d.ndim == 4 and d.shape[-1] == 1:
+                d = d.squeeze(-1)
+            elif d.ndim == 4 and d.shape[1] == 1:
+                d = d.squeeze(1)
+            return d
+
+        depth_shape = tuple(_latest_depth_2d(obs["depth_image"]).shape[-2:]) if has_depth else (23, 44)
+        depth_hist = np.zeros((args.steps, num_envs, depth_shape[0], depth_shape[1]), dtype=np.float32) if has_depth else None
+        gate_hist = np.ones((args.steps, num_envs), dtype=np.float32) if student_ctx_mod is not None else None
+        raw_gate_hist = np.ones((args.steps, num_envs), dtype=np.float32) if student_ctx_mod is not None else None
+        std_hist = np.zeros((args.steps, num_envs), dtype=np.float32) if student_ctx_mod is not None else None
         first_fail_step = np.full(num_envs, args.steps, dtype=np.int32)
         done_hist = np.zeros((args.steps, num_envs), dtype=bool)
 
-        with torch.inference_mode():
+        with torch.no_grad():
             for t in range(args.steps):
+                if has_depth and args.ood_step >= 0 and t >= args.ood_step:
+                    obs = obs.clone()
+                    obs["depth_image"] = torch.zeros_like(obs["depth_image"])
+
                 root_pos_hist[t] = robot.data.root_pos_w.torch.detach().cpu().numpy()
                 root_quat_hist[t] = robot.data.root_quat_w.torch.detach().cpu().numpy()  # xyzw
                 joint_pos_hist[t] = robot.data.joint_pos.torch.detach().cpu().numpy()
                 vel_x_hist[t] = robot.data.root_lin_vel_b.torch[:, 0].detach().cpu().numpy()
                 cmd_x_hist[t] = cmd_mgr.get_command("base_velocity")[:, 0].detach().cpu().numpy()
+                if has_depth:
+                    depth_hist[t] = _latest_depth_2d(obs["depth_image"]).detach().cpu().numpy()
 
-                actions = policy(obs)
+                if student_ctx_mod is not None:
+                    actions, ctx = student_ctx_mod.forward_with_context(obs)
+                    gate_hist[t] = ctx["gate"].reshape(-1).detach().cpu().numpy()
+                    raw_gate_hist[t] = ctx["raw_gate"].reshape(-1).detach().cpu().numpy()
+                    std_hist[t] = torch.exp(0.5 * ctx["log_var"]).mean(dim=-1).detach().cpu().numpy()
+                else:
+                    actions = policy(obs)
+
                 obs, _, dones, _ = env.step(actions)
                 dones_np = dones.detach().cpu().numpy().astype(bool)
                 done_hist[t] = dones_np
@@ -323,7 +373,10 @@ def main():
                         bad |= term_mgr.get_term(bname).detach().cpu().numpy().astype(bool)
                 newly_failed = bad & (first_fail_step == args.steps)
                 first_fail_step[newly_failed] = t
-                policy.reset(dones)
+                if student_ctx_mod is not None:
+                    student_ctx_mod.reset(dones)
+                else:
+                    policy.reset(dones)
 
         full_mesh = terrain.terrain_mesh.copy()
         env_types_np = env_cols.cpu().numpy()
@@ -436,7 +489,48 @@ def main():
                 f"{label} (Lv.{lvl})  |  v={vel_x_hist[t, env_idx]:+.2f}/{cmd_x_hist[t, env_idx]:.2f} m/s  "
                 f"z={traj_pos[t, 2]:.2f}m  t={t * 0.02:4.1f}s"
             )
-            cv2.putText(img, hud, (10, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (240, 245, 255), 1, cv2.LINE_AA)
+            cv2.putText(img, hud, (10, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 245, 255), 1, cv2.LINE_AA)
+
+            # Live 30-deg D435i depth camera inset (bottom-right) + PROOF Gate pill (bottom-left)
+            if depth_hist is not None:
+                d_frame = np.clip(depth_hist[t, env_idx], 0.0, 1.0)
+                # Invert so near obstacles glow warm (red/yellow) and far space is cool blue
+                d_u8 = np.uint8(np.round((1.0 - d_frame) * 255.0))
+                d_bgr = cv2.applyColorMap(d_u8, cv2.COLORMAP_TURBO)
+                d_rgb = cv2.cvtColor(d_bgr, cv2.COLOR_BGR2RGB)
+                pip_w, pip_h = 176, 92
+                d_up = cv2.resize(d_rgb, (pip_w, pip_h), interpolation=cv2.INTER_NEAREST)
+                x1, y1 = tile_w - pip_w - 10, tile_h - pip_h - 10
+                # Header bar above PiP
+                cv2.rectangle(img, (x1 - 2, y1 - 18), (x1 + pip_w + 2, y1 + pip_h + 2), (16, 20, 28), -1)
+                img[y1 : y1 + pip_h, x1 : x1 + pip_w] = d_up
+                cv2.rectangle(img, (x1 - 1, y1 - 1), (x1 + pip_w, y1 + pip_h), (180, 210, 245), 1)
+                cv2.putText(
+                    img,
+                    "D435i 30deg (44x23)",
+                    (x1 + 4, y1 - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38,
+                    (220, 235, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+            if gate_hist is not None:
+                g_open = gate_hist[t, env_idx] >= 0.5
+                rg = raw_gate_hist[t, env_idx]
+                sd = std_hist[t, env_idx]
+                pill_bg = (22, 118, 64) if g_open else (175, 42, 42)
+                pill_txt = (
+                    f"VISION GATE: OPEN ({rg:.2f}) | std={sd:.3f}"
+                    if g_open
+                    else f"OOD FALLBACK: CLOSED ({rg:.2f}) | std={sd:.3f}"
+                )
+                ov2 = img.copy()
+                cv2.rectangle(ov2, (8, tile_h - 32), (325, tile_h - 8), pill_bg, -1)
+                cv2.addWeighted(ov2, 0.80, img, 0.20, 0, img)
+                cv2.putText(img, pill_txt, (14, tile_h - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (250, 252, 255), 1, cv2.LINE_AA)
+
             frames.append(img)
 
         renderer.close()
@@ -462,8 +556,9 @@ def main():
         bot = np.concatenate([tiles_frames[2][t], tiles_frames[3][t]], axis=1)
         grid = np.concatenate([top, bot], axis=0)
         banner = np.full((banner_h, grid.shape[1], 3), (12, 16, 24), dtype=np.uint8)
-        title = f"PROOF Go2 Teacher ({ckpt_label}) | 30-deg Head D435i URDF | ovphysx 50Hz Rollout"
-        cv2.putText(banner, title, (14, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.60, (235, 242, 255), 1, cv2.LINE_AA)
+        role_label = "RSSM Vision Student" if is_student and "rssm" in args.task.lower() else ("Vision Student" if is_student else "Teacher")
+        title = f"PROOF Go2 {role_label} ({ckpt_label}) | 30-deg Head D435i | ovphysx 50Hz Rollout"
+        cv2.putText(banner, title, (14, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (235, 242, 255), 1, cv2.LINE_AA)
         frame = np.concatenate([banner, grid], axis=0)
         # Ensure height divisible by 16 for clean H.264
         pad_h = (16 - (frame.shape[0] % 16)) % 16
