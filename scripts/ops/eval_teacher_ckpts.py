@@ -127,7 +127,7 @@ def run_eval_pass(
     action_rate_sum = 0.0
     prev_actions = None
 
-    with torch.inference_mode():
+    with torch.no_grad():
         for t in range(steps):
             if force_blind and "exterio_mask" in obs:
                 obs["exterio_mask"][:] = 0.0
