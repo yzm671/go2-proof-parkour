@@ -428,8 +428,13 @@ def main():
         "climb": "HIGH PLATFORM CLIMB",
         "hurdle": "HURDLE JUMP",
         "stairs_inv_high_straight": "HIGH STAIRS",
-        "stairs_30_straight": "STAIRS 30 DEG",
-        "stairs_30_inv_straight": "INV STAIRS 30 DEG",
+        "stairs_30_straight": "UP STAIRS 30 DEG",
+        "stairs_30_inv_straight": "DOWN STAIRS 30 DEG",
+        "stairs_30": "PYRAMID STAIRS 30",
+        "stairs_30_inv": "INV PYRAMID STAIRS",
+        "slope": "STEEP SLOPE",
+        "slope_inv": "DOWN SLOPE",
+        "discrete": "ROUGH DISCRETE BLOCKS",
     }
 
     for tname, env_idx, lvl, surv in chosen:
@@ -493,25 +498,35 @@ def main():
 
             # Live 30-deg D435i depth camera inset (bottom-right) + PROOF Gate pill (bottom-left)
             if depth_hist is not None:
-                d_frame = np.clip(depth_hist[t, env_idx], 0.0, 1.0)
-                # Invert so near obstacles glow warm (red/yellow) and far space is cool blue
-                d_u8 = np.uint8(np.round((1.0 - d_frame) * 255.0))
-                d_bgr = cv2.applyColorMap(d_u8, cv2.COLORMAP_TURBO)
-                d_rgb = cv2.cvtColor(d_bgr, cv2.COLOR_BGR2RGB)
                 pip_w, pip_h = 176, 92
-                d_up = cv2.resize(d_rgb, (pip_w, pip_h), interpolation=cv2.INTER_NEAREST)
                 x1, y1 = tile_w - pip_w - 10, tile_h - pip_h - 10
-                # Header bar above PiP
+                is_blackout = args.ood_step >= 0 and t >= args.ood_step
                 cv2.rectangle(img, (x1 - 2, y1 - 18), (x1 + pip_w + 2, y1 + pip_h + 2), (16, 20, 28), -1)
-                img[y1 : y1 + pip_h, x1 : x1 + pip_w] = d_up
-                cv2.rectangle(img, (x1 - 1, y1 - 1), (x1 + pip_w, y1 + pip_h), (180, 210, 245), 1)
+                if is_blackout:
+                    img[y1 : y1 + pip_h, x1 : x1 + pip_w] = (14, 14, 18)
+                    cv2.rectangle(img, (x1 - 1, y1 - 1), (x1 + pip_w, y1 + pip_h), (210, 60, 60), 2)
+                    cv2.putText(img, "NO VISION", (x1 + 42, y1 + 42), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (235, 80, 80), 1, cv2.LINE_AA)
+                    cv2.putText(img, "DEPTH = 0.0", (x1 + 40, y1 + 66), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (190, 195, 205), 1, cv2.LINE_AA)
+                    pip_hdr = "D435i OCCLUDED (0.0)"
+                    pip_hdr_col = (240, 120, 120)
+                else:
+                    d_frame = np.clip(depth_hist[t, env_idx], 0.0, 1.0)
+                    # Invert so near obstacles glow warm (red/yellow) and far space is cool blue
+                    d_u8 = np.uint8(np.round((1.0 - d_frame) * 255.0))
+                    d_bgr = cv2.applyColorMap(d_u8, cv2.COLORMAP_TURBO)
+                    d_rgb = cv2.cvtColor(d_bgr, cv2.COLOR_BGR2RGB)
+                    d_up = cv2.resize(d_rgb, (pip_w, pip_h), interpolation=cv2.INTER_NEAREST)
+                    img[y1 : y1 + pip_h, x1 : x1 + pip_w] = d_up
+                    cv2.rectangle(img, (x1 - 1, y1 - 1), (x1 + pip_w, y1 + pip_h), (180, 210, 245), 1)
+                    pip_hdr = "D435i 30deg (44x23)"
+                    pip_hdr_col = (220, 235, 255)
                 cv2.putText(
                     img,
-                    "D435i 30deg (44x23)",
+                    pip_hdr,
                     (x1 + 4, y1 - 5),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.38,
-                    (220, 235, 255),
+                    pip_hdr_col,
                     1,
                     cv2.LINE_AA,
                 )
@@ -558,8 +573,14 @@ def main():
         grid = np.concatenate([top, bot], axis=0)
         banner = np.full((banner_h, grid.shape[1], 3), (12, 16, 24), dtype=np.uint8)
         role_label = "RSSM Vision Student" if is_student and "rssm" in args.task.lower() else ("Vision Student" if is_student else "Teacher")
-        title = f"PROOF Go2 {role_label} ({ckpt_label}) | 30-deg Head D435i | ovphysx 50Hz Rollout"
-        cv2.putText(banner, title, (14, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (235, 242, 255), 1, cv2.LINE_AA)
+        if args.ood_step == 0:
+            mode_label = "100% BLIND FALLBACK (No Vision / Depth=0)"
+        elif args.ood_step > 0:
+            mode_label = f"OOD Blackout @ t={args.ood_step * 0.02:.1f}s"
+        else:
+            mode_label = "30-deg Head D435i"
+        title = f"PROOF Go2 {role_label} ({ckpt_label}) | {mode_label} | ovphysx 50Hz"
+        cv2.putText(banner, title, (14, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (235, 242, 255), 1, cv2.LINE_AA)
         frame = np.concatenate([banner, grid], axis=0)
         # Ensure height divisible by 16 for clean H.264
         pad_h = (16 - (frame.shape[0] % 16)) % 16
