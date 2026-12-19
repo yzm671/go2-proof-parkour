@@ -232,8 +232,11 @@ def main():
 
     env_cfg, agent_cfg = resolve_task_config(args.task, "z_rl_cfg_entry_point")
     env_cfg = apply_mdp_backend(env_cfg, "torch")
-    if hasattr(env_cfg.sim.physics, args.physics):
-        env_cfg.sim.physics = getattr(env_cfg.sim.physics, args.physics)
+    from locolab.utils.physics import LocomotionPhysicsCfg
+
+    _preset = LocomotionPhysicsCfg()
+    if hasattr(_preset, args.physics):
+        env_cfg.sim.physics = getattr(_preset, args.physics).replace(gpu_max_rigid_patch_count=10 * 2**15)
     env_cfg.seed = args.seed
     env_cfg.sim.device = args.device
     env_cfg.scene.num_envs = args.num_envs
