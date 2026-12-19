@@ -118,7 +118,7 @@ case "${STAGE}" in
             --physics ovphysx \
             --num_envs 1 \
             --checkpoint "${CKPT}" \
-            --export_only \
+            --export_onnx \
             "$@"
         ;;
     *)
