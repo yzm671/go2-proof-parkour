@@ -46,3 +46,13 @@ Based on [syw-robotics/proof-loco](https://github.com/syw-robotics/proof-loco) (
   - Outputs:
     - `actions` (`float32`, `[1, 12]`, SDK2 joint order `FR, FL, RR, RL` × `hip, thigh, calf`)
     - `deter_out`, `stoch_out`, `gate_out`, `gate_valid_out`, `gate_open_out`, `gate_in_out` (feed back `*_out` to `*_in` each step; `gate_out == 0.0` indicates active blind OOD fallback)
+
+## Independent MuJoCo Sim2Sim Verification (`deploy/`)
+- **`deploy/proof_onnx_controller.py`**: Standalone pure NumPy + ONNX Runtime controller (zero PyTorch / IsaacLab / MuJoCo dependencies; directly reusable on Unitree Go2 EDU / Orin NX). Implements exact 10-frame term-major `prop[450]` history, 20 Hz 2-frame-skip depth ring buffer, `48x27 -> 23x44` crop + 3×3 reflect Gaussian blur + `[0.1, 2.0] m` normalization, and explicit RSSM `(deter, stoch)` + hysteresis gate loop.
+- **`deploy/sim2sim_mujoco.py`**: Independent MuJoCo 4.x rigid-body simulator (`200 Hz` PD torque loop `kp=25, kd=0.5, ±30 Nm`, full IIT Go2 inertias & collisions, live `20 Hz` 30° head-mounted EGL pinhole depth camera with exact `0.05 m` metric near plane).
+- **Verified 4/4 Pass on `student_rssm_30deg_model_8000` (10 s per track, `cmd_vx=0.90 m/s`)**:
+  - `gap_leap` (`0.48 / 0.54 / 0.56 m` consecutive chasms): **10/10 s survived**, `8.67 m`, `0.87 m/s`, torque `4.6 / 18.2 Nm`, `clean_gate=100%`.
+  - `platform_climb` (`24 cm` & `28 cm` vertical boxes): **10/10 s survived**, `8.03 m`, `max_z=0.66 m`, `0.82 m/s`, torque `4.8 / 24.9 Nm`, `clean_gate=100%`.
+  - `hurdle_stairs` (`22 cm` & `26 cm` hurdles + 5-step up/down 25° stairs): **10/10 s survived**, `8.09 m`, `max_z=1.07 m`, `0.84 m/s`, torque `4.9 / 22.1 Nm`, `clean_gate=100%`.
+  - `ood_fallback` (sudden full blackout `depth=0.0` at `t=2.0 s` before 26.5° up/down stairs + rough discrete blocks): **10/10 s survived**, `7.58 m`, `max_z=1.03 m`, `clean_gate=100%` before blackout, **`ood_closed=100%` in `0.0 ms`** (1 control step).
+
