@@ -1,0 +1,46 @@
+{
+  "stop_reason": "controlled_lie_down",
+  "walk_elapsed_s": 61.12,
+  "gate_open_pct": 83.2,
+  "torque_clip_ticks": 0,
+  "soft_wall_ticks": 0,
+  "max_tilt_deg": 65.0,
+  "max_lowstate_age_ms": 5.4,
+  "max_tau_est_nm": 19.58,
+  "max_temp_c": 37.0,
+  "calibrated_mount": {
+    "mount": "Unitree Go2 native head-top adjustable bracket (upright, centered)",
+    "pos_base_m": [
+      0.334,
+      0.017,
+      0.062
+    ],
+    "pitch_down_deg": 33.26,
+    "roll_deg": -0.96,
+    "stream_w_h_fps": [
+      424,
+      240,
+      30
+    ],
+    "fx_fy_cx_cy": [
+      211.8,
+      211.8,
+      213.2,
+      120.0
+    ],
+    "near_occlusion_pct": 0.0
+  },
+  "model_name": "student_rssm_30deg_model_8000",
+  "actor_sha256": "de3e5cc91abaa9a5effdb68d4e157db2a2435a4b48a223d1ad80fc1a9171b206",
+  "depth_encoder_sha256": "02d893855c616c559595980c569359672e8329802f5e9ce1d9999d7a3dd50cb3",
+  "blind_only": false,
+  "dry_run": false,
+  "kp": 25.0,
+  "kd": 0.5,
+  "tau_env_nm": [
+    24.0,
+    26.0,
+    35.0
+  ],
+  "lowstate_timeout_s": 0.3
+}
