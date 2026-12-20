@@ -1063,7 +1063,7 @@ def main():
                 "kp": float(args.kp),
                 "kd": float(args.kd),
                 "tau_env_nm": [float(args.tau_max_hip), float(args.tau_max_thigh), float(args.tau_max_calf)],
-                "max_tilt_deg": float(args.max_tilt_deg),
+                "max_tilt_limit_deg": float(args.max_tilt_deg),
                 "lowstate_timeout_s": float(args.lowstate_timeout),
             },
         )
