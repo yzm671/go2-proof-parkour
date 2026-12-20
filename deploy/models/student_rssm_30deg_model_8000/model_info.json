@@ -1,0 +1,197 @@
+{
+  "model_tag": "student_rssm_30deg_model_8000",
+  "role": "primary_champion",
+  "task": "Proof-Vision-Parkour-RSSM-Distill-Go2",
+  "camera_mount": {
+    "type": "Intel RealSense D435i (Unitree Go2 native head-top mount)",
+    "pos_base_m": [
+      0.334,
+      0.017,
+      0.089
+    ],
+    "pitch_deg_down": 30.0,
+    "fov_deg": [
+      87.0,
+      58.0
+    ],
+    "raw_hw": [
+      27,
+      48
+    ],
+    "crop_border_px": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "input_hw": [
+      23,
+      44
+    ],
+    "depth_range_m": [
+      0.1,
+      2.0
+    ],
+    "rate_hz": 20,
+    "history_frames": 2,
+    "history_skip_frames": 2,
+    "domain_rand_tol": {
+      "xyz_m": 0.008,
+      "pitch_deg": 6.0,
+      "roll_yaw_deg": 2.0
+    }
+  },
+  "depth_encoder_bytes": 596581,
+  "actor_bytes": 1579809,
+  "depth_encoder_spec": {
+    "inputs": [
+      {
+        "name": "depth_image",
+        "shape": [
+          1,
+          2,
+          23,
+          44
+        ],
+        "type": "tensor(float)"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "depth_image_latent",
+        "shape": [
+          1,
+          64
+        ],
+        "type": "tensor(float)"
+      }
+    ]
+  },
+  "actor_spec": {
+    "inputs": [
+      {
+        "name": "obs",
+        "shape": [
+          1,
+          514
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "deter_in",
+        "shape": [
+          1,
+          128
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "stoch_in",
+        "shape": [
+          1,
+          32
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "gate_in",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "gate_valid_in",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "gate_open_in",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(bool)"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "actions",
+        "shape": [
+          1,
+          12
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "deter_out",
+        "shape": [
+          1,
+          128
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "stoch_out",
+        "shape": [
+          1,
+          32
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "gate_out",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "gate_valid_out",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "gate_open_out",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(bool)"
+      },
+      {
+        "name": "gate_in_out",
+        "shape": [
+          1,
+          1
+        ],
+        "type": "tensor(float)"
+      }
+    ]
+  },
+  "onnx_parity": {
+    "steps": 80,
+    "ood_step": 40,
+    "max_abs_diff_depth_latent": 5.364418029785156e-07,
+    "max_abs_diff_actions": 1.8775463104248047e-06,
+    "gate_exact_match_rate": 1.0,
+    "clean_gate_open_rate": 1.0,
+    "ood_gate_closed_rate": 1.0,
+    "cpu_latency_ms": {
+      "depth_encoder_p50": 0.22005103528499603,
+      "depth_encoder_p99": 0.28711538063362246,
+      "actor_p50": 0.273320940323174,
+      "actor_p99": 0.49928394844755586,
+      "total_p50": 0.4953810712322593
+    },
+    "passed": true
+  }
+}

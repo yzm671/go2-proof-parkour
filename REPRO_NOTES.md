@@ -1,5 +1,7 @@
 # Unitree Go2 PROOF Reproduction Notes
 
+> **Deploying to physical Unitree Go2 EDU (WSL / Orin NX)?** Start with **[DEPLOY_GO2_SIM2REAL.md](DEPLOY_GO2_SIM2REAL.md)** — it contains the full Sim2Real contract, bundled champion ONNX weights (`deploy/models/`), read-only D435i calibration script, and step-by-step bring-up checklist.
+
 Based on [syw-robotics/proof-loco](https://github.com/syw-robotics/proof-loco) (PROOF: *Perceptive Robustness via Out-of-Distribution Fallback for Legged Locomotion*, CoRL 2026, [arXiv:2611.18305](https://arxiv.org/abs/2611.18305)).
 
 ## Target Hardware Configuration
