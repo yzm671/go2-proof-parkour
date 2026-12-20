@@ -94,6 +94,14 @@ scale: 0.125    0.250     0.250    0.125    0.250     0.250    0.125    0.250   
   - `actions [1, 12]`, `deter_out [1, 128]`, `stoch_out [1, 32]`, `gate_out [1, 1]`, `gate_valid_out [1, 1]`, `gate_open_out [1, 1]`, `gate_in_out [1, 1]`.
 - **Hardware Safety Link**: When `gate_out == 0.0` for `> 0.5 s`, cap forward speed (`<= 0.55 m/s`) and warn operator that the robot is in **blind proprioceptive fallback mode** (safe on flat ground, stairs, slopes, rubble — do NOT drive into wide gaps/high walls while blind!).
 
+### 2.6 Low-Gain PD Safety Guard Contract (CRITICAL — Do NOT Clamp `q_target` to URDF Limits!)
+- Because PROOF runs low-gain PD (`kp = 25.0, kd = 0.5`), the policy **intentionally** outputs virtual targets `q_target` outside URDF mechanical stops (for example, `calf q_target = -0.57 rad` while physical `q_actual = -1.39 rad` to produce a normal `20.5 Nm` stance push-off torque).
+- **NEVER** clamp `q_target` to URDF joint limits (`[-2.7227, -0.83776]`) and **NEVER** E-stop on `q_target` alone or single-tick PD torque estimates!
+- Instead, use `MotorSafetyGuard` in `deploy/go2_proof_deploy.py` (see full root-cause report & upgrade checklist in [`CODEX_FIX_PLAN.md`](CODEX_FIX_PLAN.md)):
+  1. Smoothly saturate `q_cmd` to the exact PD torque envelope around measured `(q, dq)` (`hip 24 Nm`, `thigh 26 Nm`, `calf 35 Nm`; no E-stop).
+  2. Engage soft-wall braking **only when measured `q_actual`** is within `0.05 rad` of a URDF mechanical stop.
+  3. E-stop only on physical faults: `L2+B` / `Ctrl+C`, body tilt `> 60°`, measured `q_actual` past URDF limit `+0.08 rad`, sustained measured `|tau_est|` stall `> 0.50 s`, motor temp `>= 75°C`, or `rt/lowstate` timeout (`0.25 s` recommended on WSL2).
+
 ---
 
 ## 3. Step-by-Step WSL & Go2 EDU Bring-Up Checklist
