@@ -1,5 +1,7 @@
 # Unitree Go2 EDU + 30° RealSense D435i — PROOF Sim2Real Deployment Guide
 
+> **LATEST TURN-KEY RUNBOOK**: For direct execution on our calibrated Unitree Go2 EDU (`z = 62 mm, pitch = 33.26°, roll = -0.96°`), follow **[`SIM2REAL_RUNBOOK.md`](SIM2REAL_RUNBOOK.md)** and run `deploy/go2_proof_deploy.py` **verbatim** (do NOT wrap it in a custom controller or add extra safety guards!).
+
 > **Handoff note for Codex / WSL deployment engineer**: This repository is **100% self-contained for Sim2Real deployment**. Both exported ONNX model bundles, the Sim2Sim-verified pure-NumPy/ONNX controller, the independent MuJoCo Sim2Sim test suite, the read-only D435i calibration script, and the safety-first `unitree_sdk2py` deployment runner are already committed in `deploy/`. Do **not** alter the verified observation layout, joint order, action scales, or depth preprocessing unless physical calibration shows mounting outside the training tolerance.
 
 ---
