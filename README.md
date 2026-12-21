@@ -3,6 +3,8 @@
 
 <p align="center"><b>Conference on Robot Learning (CoRL) 2026</b></p>
 
+<p align="center"><strong><a href="./PROOF_GO2_REPRO_CN.md">Go2 EDU 中文复现指南</a></strong> · 训练与模型 · 相机标定 · 真机部署 · 日志与视频</p>
+
 <div align="center">
 
 [[Website]](https://syw-robotics.github.io/proof-loco/)
