@@ -304,6 +304,241 @@ CheckMode: (0, {'form': '0', 'name': 'mcf'})
 
 - 状态：`SKIPPED`
 
+### 5.5 机载复测（`00c2dc3`）
+
+**释放 `mcf` 后仍能收到 L1 原始点云。** 两次探针报告的原始点云频率均为 15.6 Hz。释放后的 5 秒采样窗口内未收到去畸变点云。雷达 IMU 频率未测得。新版 `--restore_sport` 一次恢复成功。
+
+| 数据源 | 原厂 `mcf`（A） | 释放后（B） |
+|---|---:|---:|
+| SDK2 原始点云 | 15.6 Hz | 15.6 Hz |
+| SDK2 去畸变点云 | 15.4 Hz | 0.0 Hz |
+| SDK2 机身状态 | 499.6 Hz | 500.4 Hz |
+| L1 IMU | 未测得 | 未测得 |
+
+表中采用探针输出的 `*_hz` 字段。两次 JSON 中的部分消息累计数与频率乘以 5 秒的结果不一致，原始字段均保留。两次点云的每点长度均为 32 字节，字段为 `x`、`y`、`z`、`intensity`、`ring`、`time`。
+
+两次 SDK2 探针均因缺少 `Imu_` 跳过了 `rt/utlidar/imu` 订阅，`imu_hz: 0.0` 不能用于判断有无出流。Foxy 探针两次都返回 `N/A (CalledProcessError)`，未给出 IMU 或点云频率。机身状态频率无法代替 L1 IMU 频率。
+
+#### 任务 1 机载自检
+
+在 WSL 拉取 `feat/parkour-nav` 后，以 SCP 将 `00c2dc3` 的 `deploy/` 复制到独立工作目录。21 个文件的 SHA-256 在机载测试前后均与 WSL 一致。两项测试使用机载 PROOF 虚拟环境，退出码均为 0。
+
+`python3 deploy/go2_proof_deploy.py --self_test`
+
+```text
+GO2 PROOF DEPLOY SELF-TEST (15/15 SCENARIOS): PASS
+```
+
+`python3 deploy/nav/test_nav_offline.py`
+
+```text
+DEPLOY/NAV OFFLINE TESTS (5/5): PASS | map=13.36ms astar=8.78ms mppi=5.76ms | A* max|y|: VISION=0.05m (straight climb) vs BLIND=1.85m (safe detour)!
+```
+
+#### 任务 2 原厂模式采样（与补测 A 共用）
+
+首次请求因电脑端 USB 网卡断开而中断，没有收到探针输出。恢复直连后重新核对文件和模式，再执行以下探测。采样前后 `CheckMode()` 结果一致。
+
+```text
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+```
+
+`python3 deploy/nav/probe_jetson_l1.py --iface eth10 --seconds 5`
+
+```json
+{
+  "system": {
+    "os_release": "PRETTY_NAME=\"Ubuntu 20.04.5 LTS\"",
+    "l4t_jetpack": "# R35 (release), REVISION: 3.1, GCID: 32827747, BOARD: t186ref, EABI: aarch64, DATE: Sun Mar 19 15:19:21 UTC 2023",
+    "arch": "aarch64",
+    "python": "3.8.10",
+    "cpu_count": 4,
+    "disk_root": "/dev/nvme0n1p1  469G   26G  424G   6% /",
+    "mem": "Mem:           15Gi       887Mi        13Gi        20Mi       639Mi        13Gi",
+    "ros2_opt_distros": [
+      "foxy",
+      "noetic"
+    ],
+    "colcon": "yes",
+    "docker": "Docker version 24.0.5, build 24.0.5-0ubuntu1~20.04.1",
+    "nvidia_docker": "yes",
+    "cmake": "cmake version 3.16.3",
+    "gpp": "g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0",
+    "py_numpy": "1.24.4",
+    "py_onnxruntime": "1.18.1",
+    "py_cv2": "4.10.0",
+    "py_pyrealsense2": "installed",
+    "py_unitree_sdk2py": "installed",
+    "py_rclpy": "missing",
+    "py_torch": "missing"
+  },
+  "utlidar_sdk2": {
+    "duration_s": 5.0,
+    "available_sensor_idls": [
+      "PointCloud2_",
+      "PointField_"
+    ],
+    "subscribed_topics": [
+      "rt/utlidar/cloud",
+      "rt/utlidar/cloud_deskewed",
+      "rt/lowstate"
+    ],
+    "skipped_topics": {
+      "rt/utlidar/imu": "Imu_ not in unitree_sdk2py.idl.sensor_msgs.msg.dds_ (use ROS2 Foxy probe)"
+    },
+    "cloud_msgs": 132,
+    "cloud_deskewed_msgs": 131,
+    "imu_msgs": 0,
+    "lowstate_msgs": 4246,
+    "last_cloud_points": 4138,
+    "cloud_frame_id": "utlidar_lidar",
+    "cloud_point_step": 32,
+    "cloud_fields": [
+      {
+        "name": "x",
+        "offset": 0,
+        "datatype": 7
+      },
+      {
+        "name": "y",
+        "offset": 4,
+        "datatype": 7
+      },
+      {
+        "name": "z",
+        "offset": 8,
+        "datatype": 7
+      },
+      {
+        "name": "intensity",
+        "offset": 16,
+        "datatype": 7
+      },
+      {
+        "name": "ring",
+        "offset": 20,
+        "datatype": 4
+      },
+      {
+        "name": "time",
+        "offset": 24,
+        "datatype": 7
+      }
+    ],
+    "imu_frame_id": "",
+    "error": null,
+    "cloud_hz": 15.6,
+    "cloud_deskewed_hz": 15.4,
+    "imu_hz": 0.0,
+    "lowstate_hz": 499.6
+  },
+  "utlidar_ros2_foxy": {
+    "ros2_available": true,
+    "utlidar_topics": [],
+    "utlidar_imu_hz": "N/A",
+    "utlidar_cloud_hz": "N/A",
+    "ros2_hz_raw": "N/A (CalledProcessError)"
+  }
+}
+```
+
+重新执行 `/opt/ros` 列表及主目录搜索后，脱敏输出与第 5.2 节逐行一致，完整清单见该节。搜索命中了 49 个 `lio_sam_ros2` 和 14 个 `UnitreeSlam` 历史日志文件。
+
+#### 任务 3 释放后采样（与补测 B 共用）
+
+现场确认 Go2 完全趴地静止后，仅调用一次 `ReleaseMode()`。以下为释放前后的返回值和探针的两个雷达结果对象。
+
+```text
+Before: (0, {'form': '0', 'name': 'mcf'})
+Release: (0, None)
+After: (0, {'form': '0', 'name': ''})
+```
+
+```json
+{
+  "utlidar_sdk2": {
+    "duration_s": 5.0,
+    "available_sensor_idls": [
+      "PointCloud2_",
+      "PointField_"
+    ],
+    "subscribed_topics": [
+      "rt/utlidar/cloud",
+      "rt/utlidar/cloud_deskewed",
+      "rt/lowstate"
+    ],
+    "skipped_topics": {
+      "rt/utlidar/imu": "Imu_ not in unitree_sdk2py.idl.sensor_msgs.msg.dds_ (use ROS2 Foxy probe)"
+    },
+    "cloud_msgs": 124,
+    "cloud_deskewed_msgs": 0,
+    "imu_msgs": 0,
+    "lowstate_msgs": 3986,
+    "last_cloud_points": 3884,
+    "cloud_frame_id": "utlidar_lidar",
+    "cloud_point_step": 32,
+    "cloud_fields": [
+      {
+        "name": "x",
+        "offset": 0,
+        "datatype": 7
+      },
+      {
+        "name": "y",
+        "offset": 4,
+        "datatype": 7
+      },
+      {
+        "name": "z",
+        "offset": 8,
+        "datatype": 7
+      },
+      {
+        "name": "intensity",
+        "offset": 16,
+        "datatype": 7
+      },
+      {
+        "name": "ring",
+        "offset": 20,
+        "datatype": 4
+      },
+      {
+        "name": "time",
+        "offset": 24,
+        "datatype": 7
+      }
+    ],
+    "imu_frame_id": "",
+    "error": null,
+    "cloud_hz": 15.6,
+    "cloud_deskewed_hz": 0.0,
+    "imu_hz": 0.0,
+    "lowstate_hz": 500.4
+  },
+  "utlidar_ros2_foxy": {
+    "ros2_available": true,
+    "utlidar_topics": [],
+    "utlidar_imu_hz": "N/A",
+    "utlidar_cloud_hz": "N/A",
+    "ros2_hz_raw": "N/A (CalledProcessError)"
+  }
+}
+```
+
+探针退出后立即执行 `python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport`。最后一行来自恢复命令结束后的独立 `CheckMode()` 查询。
+
+```text
+[MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+[MSC] SelectMode('mcf') -> code=0
+[MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+```
+
+#### 任务 4
+
+`SKIPPED`。本轮未启动运动策略，未发布 `rt/lowcmd`。
+
 ---
 
 ## 6. 补测任务（已修复 `Imu_` 导入隔离与 `--restore_sport` `mcf` 优先顺序，仅需 2 分钟）
@@ -341,17 +576,152 @@ python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
 ### 6.1 补测 A 回填（`mcf` 模式下 `utlidar_sdk2` + `utlidar_ros2_foxy`）
 ```json
 {
-  "todo": "在此粘贴补测 A 的 utlidar_sdk2 与 utlidar_ros2_foxy 输出（脱敏）"
+  "utlidar_sdk2": {
+    "duration_s": 5.0,
+    "available_sensor_idls": [
+      "PointCloud2_",
+      "PointField_"
+    ],
+    "subscribed_topics": [
+      "rt/utlidar/cloud",
+      "rt/utlidar/cloud_deskewed",
+      "rt/lowstate"
+    ],
+    "skipped_topics": {
+      "rt/utlidar/imu": "Imu_ not in unitree_sdk2py.idl.sensor_msgs.msg.dds_ (use ROS2 Foxy probe)"
+    },
+    "cloud_msgs": 132,
+    "cloud_deskewed_msgs": 131,
+    "imu_msgs": 0,
+    "lowstate_msgs": 4246,
+    "last_cloud_points": 4138,
+    "cloud_frame_id": "utlidar_lidar",
+    "cloud_point_step": 32,
+    "cloud_fields": [
+      {
+        "name": "x",
+        "offset": 0,
+        "datatype": 7
+      },
+      {
+        "name": "y",
+        "offset": 4,
+        "datatype": 7
+      },
+      {
+        "name": "z",
+        "offset": 8,
+        "datatype": 7
+      },
+      {
+        "name": "intensity",
+        "offset": 16,
+        "datatype": 7
+      },
+      {
+        "name": "ring",
+        "offset": 20,
+        "datatype": 4
+      },
+      {
+        "name": "time",
+        "offset": 24,
+        "datatype": 7
+      }
+    ],
+    "imu_frame_id": "",
+    "error": null,
+    "cloud_hz": 15.6,
+    "cloud_deskewed_hz": 15.4,
+    "imu_hz": 0.0,
+    "lowstate_hz": 499.6
+  },
+  "utlidar_ros2_foxy": {
+    "ros2_available": true,
+    "utlidar_topics": [],
+    "utlidar_imu_hz": "N/A",
+    "utlidar_cloud_hz": "N/A",
+    "ros2_hz_raw": "N/A (CalledProcessError)"
+  }
 }
 ```
 
 ### 6.2 补测 B 回填（释放 `mcf` 后的 L1 出流 + `--restore_sport` 恢复结果）
 ```json
 {
-  "todo": "在此粘贴补测 B 的 utlidar_sdk2 与 utlidar_ros2_foxy 输出（脱敏）"
+  "utlidar_sdk2": {
+    "duration_s": 5.0,
+    "available_sensor_idls": [
+      "PointCloud2_",
+      "PointField_"
+    ],
+    "subscribed_topics": [
+      "rt/utlidar/cloud",
+      "rt/utlidar/cloud_deskewed",
+      "rt/lowstate"
+    ],
+    "skipped_topics": {
+      "rt/utlidar/imu": "Imu_ not in unitree_sdk2py.idl.sensor_msgs.msg.dds_ (use ROS2 Foxy probe)"
+    },
+    "cloud_msgs": 124,
+    "cloud_deskewed_msgs": 0,
+    "imu_msgs": 0,
+    "lowstate_msgs": 3986,
+    "last_cloud_points": 3884,
+    "cloud_frame_id": "utlidar_lidar",
+    "cloud_point_step": 32,
+    "cloud_fields": [
+      {
+        "name": "x",
+        "offset": 0,
+        "datatype": 7
+      },
+      {
+        "name": "y",
+        "offset": 4,
+        "datatype": 7
+      },
+      {
+        "name": "z",
+        "offset": 8,
+        "datatype": 7
+      },
+      {
+        "name": "intensity",
+        "offset": 16,
+        "datatype": 7
+      },
+      {
+        "name": "ring",
+        "offset": 20,
+        "datatype": 4
+      },
+      {
+        "name": "time",
+        "offset": 24,
+        "datatype": 7
+      }
+    ],
+    "imu_frame_id": "",
+    "error": null,
+    "cloud_hz": 15.6,
+    "cloud_deskewed_hz": 0.0,
+    "imu_hz": 0.0,
+    "lowstate_hz": 500.4
+  },
+  "utlidar_ros2_foxy": {
+    "ros2_available": true,
+    "utlidar_topics": [],
+    "utlidar_imu_hz": "N/A",
+    "utlidar_cloud_hz": "N/A",
+    "ros2_hz_raw": "N/A (CalledProcessError)"
+  }
 }
 ```
 ```text
-(在此粘贴 --restore_sport 的输出)
+[MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+[MSC] SelectMode('mcf') -> code=0
+[MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ```
 
