@@ -109,30 +109,197 @@ python3 deploy/go2_proof_deploy.py --iface <IFACE> --restore_sport
 > ```
 
 ### 5.1 任务 1：Jetson Orin NX 离线自检结果
+
+在 WSL 检出 `feat/parkour-nav` 的 `a7fd1a2`，通过 SCP 将 `deploy/` 同步至 Jetson 独立工作目录。21 个文件的 SHA-256 校验全部一致。以下命令均在机载板执行，使用已有的 PROOF Python 虚拟环境。两项自检均返回 0。
+
+`python3 deploy/go2_proof_deploy.py --self_test`
+
 ```text
-(在此粘贴 deploy/go2_proof_deploy.py --self_test 与 deploy/nav/test_nav_offline.py 的输出)
+GO2 PROOF DEPLOY SELF-TEST (15/15 SCENARIOS): PASS
+```
+
+`python3 deploy/nav/test_nav_offline.py`
+
+```text
+DEPLOY/NAV OFFLINE TESTS (5/5): PASS | map=13.36ms astar=8.85ms mppi=6.09ms | A* max|y|: VISION=0.05m (straight climb) vs BLIND=1.85m (safe detour)!
 ```
 
 ### 5.2 任务 2：Sport 模式下 Jetson 环境与 L1 雷达只读探测
+
+机载网卡为 `eth10`。采样前查询原厂模式的结果如下。
+
+```text
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+```
+
+`python3 deploy/nav/probe_jetson_l1.py --iface eth10 --seconds 5`
+
 ```json
 {
-  "todo": "在此粘贴 probe_jetson_l1.py 输出（脱敏）"
+  "system": {
+    "os_release": "PRETTY_NAME=\"Ubuntu 20.04.5 LTS\"",
+    "l4t_jetpack": "# R35 (release), REVISION: 3.1, GCID: 32827747, BOARD: t186ref, EABI: aarch64, DATE: Sun Mar 19 15:19:21 UTC 2023",
+    "arch": "aarch64",
+    "python": "3.8.10",
+    "cpu_count": 4,
+    "disk_root": "/dev/nvme0n1p1  469G   26G  424G   6% /",
+    "mem": "Mem:           15Gi       869Mi        13Gi        12Mi       641Mi        13Gi",
+    "ros2_opt_distros": [
+      "foxy",
+      "noetic"
+    ],
+    "colcon": "yes",
+    "docker": "Docker version 24.0.5, build 24.0.5-0ubuntu1~20.04.1",
+    "nvidia_docker": "yes",
+    "cmake": "cmake version 3.16.3",
+    "gpp": "g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0",
+    "py_numpy": "1.24.4",
+    "py_onnxruntime": "1.18.1",
+    "py_cv2": "4.10.0",
+    "py_pyrealsense2": "installed",
+    "py_unitree_sdk2py": "installed",
+    "py_rclpy": "missing",
+    "py_torch": "missing"
+  },
+  "utlidar": {
+    "duration_s": 5.0,
+    "cloud_msgs": 0,
+    "cloud_deskewed_msgs": 0,
+    "imu_msgs": 0,
+    "lowstate_msgs": 0,
+    "last_cloud_points": 0,
+    "cloud_frame_id": "",
+    "cloud_point_step": 0,
+    "cloud_fields": [],
+    "imu_frame_id": "",
+    "error": "unitree_sdk2py_import_failed: cannot import name 'Imu_' from 'unitree_sdk2py.idl.sensor_msgs.msg.dds_' (<WORKSPACE>/.venv/lib/python3.8/site-packages/unitree_sdk2py/idl/sensor_msgs/msg/dds_/__init__.py)"
+  }
 }
 ```
+
+**未取得话题频率。** 探针进程返回 0，但机载虚拟环境中的 `unitree_sdk2py` 1.0.1 未提供探针需要的 `Imu_`。导入失败发生在创建订阅之前。两次输出中的 `duration_s` 均为请求时长，计数 0 是初始值，不能据此判断雷达或机身状态停流。
+
+以下依次为 `/opt/ros` 列表和任务 2 指定的主目录搜索结果。可见 Foxy 与 Noetic 目录，以及 49 个 `lio_sam_ros2` 和 14 个 `UnitreeSlam` 历史日志文件。本次搜索未列出对应源码目录。日志文件名无法证明当前可运行 SLAM。Docker 输出只反映客户端版本，Python 模块结果只适用于本次探针环境。
+
 ```text
-(在此粘贴 /opt/ros 与已有 SLAM 目录检查输出)
+total 16
+drwxr-xr-x  4 <OWNER> <GROUP> 4096 Nov  6  2023 .
+drwxr-xr-x  6 <OWNER> <GROUP> 4096 Feb 21  2024 ..
+drwxr-xr-x 10 <OWNER> <GROUP> 4096 Aug 24 15:42 foxy
+drwxr-xr-x  7 <OWNER> <GROUP> 4096 Sep  1  2023 noetic
+~/.ros/log/lio_sam_ros2_imageProjection_13349_1699348410466.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_21823_1699348525845.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_13020_1699348294232.log
+~/.ros/log/lio_sam_ros2_imageProjection_10382_1699347975811.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10848_1699348198125.log
+~/.ros/log/UnitreeSlam_21611_1699348476182.log
+~/.ros/log/UnitreeSlam_4394_12782444.log
+~/.ros/log/lio_sam_ros2_featureExtraction_4427_1699347679380.log
+~/.ros/log/lio_sam_ros2_imageProjection_10153_1699347969849.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_13343_1699348410451.log
+~/.ros/log/lio_sam_ros2_featureExtraction_13351_1699348410541.log
+~/.ros/log/lio_sam_ros2_mapOptmization_16758_1699348433072.log
+~/.ros/log/UnitreeSlam_10273_1699347960510.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_13016_1699348294213.log
+~/.ros/log/UnitreeSlam_2801_20032515.log
+~/.ros/log/UnitreeSlam_12662_1699348141407.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10155_1699347969986.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_4423_1699347679333.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10830_1699348198048.log
+~/.ros/log/UnitreeSlam_3265_5800896.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_16728_1699348432612.log
+~/.ros/log/lio_sam_ros2_imageProjection_4425_1699347679215.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10824_1699348197886.log
+~/.ros/log/UnitreeSlam_4107_1699347628315.log
+~/.ros/log/lio_sam_ros2_IniPoseFromText_13325_1699348408393.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10410_1699347976023.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_4419_1699347679217.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10151_1699347969957.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10826_1699348197888.log
+~/.ros/log/lio_sam_ros2_featureExtraction_13024_1699348294364.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_13018_1699348294200.log
+~/.ros/log/UnitreeSlam_4693_19420771.log
+~/.ros/log/lio_sam_ros2_mapOptmization_21865_1699348526089.log
+~/.ros/log/lio_sam_ros2_mapOptmization_13026_1699348294515.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10376_1699347975770.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10407_1699347975971.log
+~/.ros/log/lio_sam_ros2_imageProjection_21829_1699348525845.log
+~/.ros/log/UnitreeSlam_16617_1699348409849.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_16726_1699348432609.log
+~/.ros/log/lio_sam_ros2_imageProjection_10828_1699348198018.log
+~/.ros/log/lio_sam_ros2_featureExtraction_21838_1699348526090.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_21827_1699348525845.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10822_1699348197910.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10147_1699347969849.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10149_1699347969848.log
+~/.ros/log/lio_sam_ros2_imageProjection_16730_1699348432760.log
+~/.ros/log/lio_sam_ros2_mapOptmization_4429_1699347679710.log
+~/.ros/log/UnitreeSlam_4115_1699347700739.log
+~/.ros/log/lio_sam_ros2_featureExtraction_16755_1699348432787.log
+~/.ros/log/lio_sam_ros2_globalLocalize_13353_1699348410972.log
+~/.ros/log/UnitreeSlam_9966_1699347922627.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10378_1699347975765.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_4421_1699347679221.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10380_1699347975768.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_16724_1699348432613.log
+~/.ros/log/lio_sam_ros2_dogOdomForReloc_13345_1699348410426.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_13347_1699348410473.log
+~/.ros/log/UnitreeSlam_10692_1699348162530.log
+~/.ros/log/lio_sam_ros2_imageProjection_13022_1699348294226.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10160_1699347970245.log
+~/.ros/log/UnitreeSlam_3329_5818904.log
+~/.ros/log/UnitreeSlam_10291_1699347837657.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_21825_1699348525839.log
 ```
 
 ### 5.3 任务 3：`ReleaseMode()` 释放 Sport 模式后的 L1 雷达出流验证
+
+现场确认 Go2 完全趴地静止后执行。以下为模式释放的原始返回值。
+
+```text
+Before: (0, {'form': '0', 'name': 'mcf'})
+Release: (0, None)
+After: (0, {'form': '0', 'name': ''})
+```
+
+释放后执行相同的 5 秒探针。以下为 `utlidar` 原始字段。
+
 ```json
 {
-  "todo": "在此粘贴释放 Sport 模式后的 probe_jetson_l1.py 输出的 utlidar 部分"
+  "duration_s": 5.0,
+  "cloud_msgs": 0,
+  "cloud_deskewed_msgs": 0,
+  "imu_msgs": 0,
+  "lowstate_msgs": 0,
+  "last_cloud_points": 0,
+  "cloud_frame_id": "",
+  "cloud_point_step": 0,
+  "cloud_fields": [],
+  "imu_frame_id": "",
+  "error": "unitree_sdk2py_import_failed: cannot import name 'Imu_' from 'unitree_sdk2py.idl.sensor_msgs.msg.dds_' (<WORKSPACE>/.venv/lib/python3.8/site-packages/unitree_sdk2py/idl/sensor_msgs/msg/dds_/__init__.py)"
 }
 ```
 
-### 5.4 任务 4（可选）：Phase 0 `--nav_udp` 接管与看门狗实机结果
-- 状态：`PENDING / PASS / SKIPPED`
-- `AUTO` 切入 / 摇杆接管 / `0.30 s` 看门狗刹停现象与 `summary.json`：
+同样在导入 `Imu_` 时退出，未生成 `cloud_hz`、`cloud_deskewed_hz`、`imu_hz` 和 `lowstate_hz`。无法判定释放原厂模式后 L1 是否持续出流。
+
+探针退出后立即执行 `python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport`，随后调用 `CheckMode()` 核验。
+
 ```text
-(选填)
+[MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+[MSC] SelectMode('normal') -> code=7002
+[MSC] SelectMode('mcf') -> code=7002
+CheckMode: (0, {'form': '0', 'name': ''})
 ```
+
+原版恢复命令两次选择模式均返回 7002。经现场授权，再次查询确认模式仍为空后，用官方 SDK 单独调用一次 `SelectMode('mcf')`。随后两次查询均确认已恢复 `mcf`。任务 1–3 全程未发布 `rt/lowcmd`。
+
+```text
+CheckMode: (0, {'form': '0', 'name': ''})
+SelectMode('mcf'): (0, None)
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+```
+
+### 5.4 任务 4（可选）：Phase 0 `--nav_udp` 接管与看门狗实机结果
+
+- 状态：`SKIPPED`
