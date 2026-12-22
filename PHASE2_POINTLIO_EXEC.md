@@ -97,25 +97,31 @@ python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
 > ```
 
 ### 5.1 任务 1：ARM64 镜像构建与导入结果
+**构建受阻。** 在 WSL Ubuntu 22.04（`x86_64`）的 `feat/parkour-nav` 分支上执行，基线为 `5b98ff2`。外参反演自检通过，退出码为 0。
+
 ```text
-(记录镜像大小与 docker load 结果，或报错信息)
+$ python3 deploy/nav/ros2_nav_node.py --self_test
+ROS2_NAV_NODE EXTRINSIC SELF-TEST (2/2): PASS
 ```
 
-### 5.2 任务 2：`probe_ros2`（`mcf` 与释放后 `/utlidar/cloud` + `/utlidar/imu` + `|acc|`）
+当前 WSL 环境找不到 `docker` 命令，无法调用 `docker buildx`。构建脚本在第 1 步退出，退出码为 127。
+
 ```text
-(在此粘贴 2A 与 2B 的 [RESULT] 输出)
+$ bash deploy/slam/build_and_export_arm64.sh /tmp/proof_go2_pointlio_nav_arm64.tar.gz
+[1/3] Ensuring QEMU binfmt support for linux/arm64...
+deploy/slam/build_and_export_arm64.sh: line 12: docker: command not found
+deploy/slam/build_and_export_arm64.sh: line 13: docker: command not found
 ```
+
+未生成镜像压缩包，未执行 SCP 传输或机载 `docker load`。
+
+### 5.2 任务 2：`probe_ros2`（`mcf` 与释放后 `/utlidar/cloud` + `/utlidar/imu` + `|acc|`）
+`PENDING`。等待 ARM64 镜像构建并导入。2A、2B 均未执行，未释放 `mcf`，本轮没有点云频率、IMU 频率或加速度模长测量值。
 
 ### 5.3 任务 3：`slam_only` + PROOF 手动走圈闭环结果
 - 向前走 `base.x` 方向正确性 / 左转 `yaw` 符号：`PENDING`
 - 闭环回起点误差 `dist_origin` / 频率 `odom Hz` / `cloud Hz`：`PENDING`
-- 并行运行时底层 `summary.json` 的 `max_lowstate_age_ms` 与 `stop_reason`：
-```text
-(在此粘贴关键终端行与 summary.json 摘要)
-```
+- 并行运行时底层 `summary.json` 的 `max_lowstate_age_ms` 与 `stop_reason`：`PENDING`
 
 ### 5.4 任务 4（可选）：Phase 0 `fake_nav_sender.py` 地面接管与看门狗结果
-- 状态：`PENDING / PASS / SKIPPED`
-```text
-(选填)
-```
+- 状态：`PENDING`
