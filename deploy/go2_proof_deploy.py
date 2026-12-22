@@ -50,6 +50,7 @@ import math
 import pathlib
 import select
 import signal
+import socket
 import struct
 import sys
 import threading
@@ -123,6 +124,8 @@ class RemoteState:
     start: bool = False
     btn_a: bool = False
     btn_b: bool = False
+    btn_x: bool = False
+    btn_y: bool = False
     l2: bool = False
     estop: bool = False  # L2 + B
 
@@ -145,7 +148,7 @@ def parse_wireless_remote(raw_bytes: bytes) -> RemoteState:
     """Decode Unitree Go2 40-byte xRockerBtnDataStruct.
 
     Layout: <2s H 5f 16s  (head[2], btn(u16), lx, rx, ry, L2_analog, ly, idle[16]).
-    Button bits: start=bit2, L2=bit5, A=bit8, B=bit9.
+    Button bits: start=bit2, L2=bit5, A=bit8, B=bit9, X=bit10, Y=bit11.
     """
     if len(raw_bytes) < 24:
         return RemoteState()
@@ -154,6 +157,8 @@ def parse_wireless_remote(raw_bytes: bytes) -> RemoteState:
     l2 = bool(btn & (1 << 5)) or (float(l2_analog) > 0.5)
     btn_a = bool(btn & (1 << 8))
     btn_b = bool(btn & (1 << 9))
+    btn_x = bool(btn & (1 << 10))
+    btn_y = bool(btn & (1 << 11))
 
     def dz(v: float) -> float:
         if not math.isfinite(v) or abs(v) < 0.08:
@@ -168,9 +173,198 @@ def parse_wireless_remote(raw_bytes: bytes) -> RemoteState:
         start=start,
         btn_a=btn_a,
         btn_b=btn_b,
+        btn_x=btn_x,
+        btn_y=btn_y,
         l2=l2,
         estop=(l2 and btn_b),
     )
+
+
+class NavUdpBridge:
+    """Non-blocking loopback UDP bridge isolating 50 Hz motor control from high-level nav.
+
+    Inbound (`127.0.0.1:rx_port`, Nav -> LowLevel JSON):
+      {"seq": int, "ts": float, "nav_active": bool, "vx": float, "vy": float, "wz": float}
+    Outbound (`127.0.0.1:tx_port`, LowLevel -> Nav JSON):
+      {"t_s": float, "state": str, "auto_mode": bool, "gate_open": bool,
+       "gate_closed_s": float, "tilt_deg": float, "cmd_vel": [vx, vy, wz],
+       "max_tau_est": float, "nav_age_ms": float}
+    """
+
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        rx_port: int = 15001,
+        tx_port: int = 15002,
+        watchdog_s: float = 0.30,
+    ) -> None:
+        self.host = str(host)
+        self.tx_port = int(tx_port)
+        self.watchdog_s = float(watchdog_s)
+        self._rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._rx_sock.bind((self.host, int(rx_port)))
+        self._rx_sock.setblocking(False)
+        self.rx_port = int(self._rx_sock.getsockname()[1])
+
+        self._tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._tx_sock.setblocking(False)
+
+        self._last_rx_mono = 0.0
+        self._last_seq = -1
+        self._nav_active = False
+        self._last_cmd = np.zeros(3, dtype=np.float32)
+
+    def poll(self, now_mono: float) -> tuple[bool, bool, np.ndarray, float]:
+        """Drain UDP buffer and return (nav_fresh, nav_active, cmd_vel, age_ms)."""
+        while True:
+            try:
+                data, _ = self._rx_sock.recvfrom(2048)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            try:
+                msg = json.loads(data.decode("utf-8"))
+                vx = float(msg.get("vx", 0.0))
+                vy = float(msg.get("vy", 0.0))
+                wz = float(msg.get("wz", 0.0))
+                if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(wz)):
+                    continue
+                self._last_cmd = np.array([vx, vy, wz], dtype=np.float32)
+                self._nav_active = bool(msg.get("nav_active", True))
+                self._last_seq = int(msg.get("seq", self._last_seq + 1))
+                self._last_rx_mono = float(now_mono)
+            except Exception:
+                continue
+
+        if self._last_rx_mono <= 0.0:
+            return False, False, np.zeros(3, dtype=np.float32), 9999.0
+        age_s = max(0.0, float(now_mono) - self._last_rx_mono)
+        fresh = age_s <= self.watchdog_s
+        return fresh, (fresh and self._nav_active), self._last_cmd.copy(), age_s * 1000.0
+
+    def publish_status(self, payload: dict) -> None:
+        try:
+            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            self._tx_sock.sendto(raw, (self.host, self.tx_port))
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        for sock in (self._rx_sock, self._tx_sock):
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+class CommandPriorityMux:
+    """Ironclad 4-level safety command multiplexer (Python 3.8 compatible).
+
+    Priority hierarchy during WALK (after L2+B hard E-stop & B smooth lie-down):
+      1. Any joystick deflection (> 0.08 deadzone) OR Remote `Y` -> instant MANUAL override.
+      2. Remote `A` held >= 0.20 s (10 ticks) with fresh nav heartbeat -> engage AUTO.
+      3. In AUTO: apply external nav `(vx, vy, wz)` clipped to active speed limits
+         (including automatic PROOF OOD blind speed cap). If nav heartbeat stalls
+         (> watchdog_s), output (0, 0, 0) immediately and drop AUTO after 1.0 s.
+      4. In MANUAL: apply joystick command clipped to active speed limits.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_vx: float = 0.85,
+        max_vy: float = 0.35,
+        max_wz: float = 0.80,
+        ood_max_vx: float = 0.55,
+        min_vx: float = -0.40,
+        engage_hold_ticks: int = 10,
+        stale_drop_s: float = 1.0,
+        nav_enabled: bool = False,
+    ) -> None:
+        self.max_vx = float(max_vx)
+        self.max_vy = float(max_vy)
+        self.max_wz = float(max_wz)
+        self.ood_max_vx = float(ood_max_vx)
+        self.min_vx = float(min_vx)
+        self.engage_hold_ticks = int(engage_hold_ticks)
+        self.stale_drop_s = float(stale_drop_s)
+        self.nav_enabled = bool(nav_enabled)
+
+        self.auto_mode = False
+        self._a_hold_ticks = 0
+        self._stale_s = 0.0
+
+    def reset(self) -> None:
+        self.auto_mode = False
+        self._a_hold_ticks = 0
+        self._stale_s = 0.0
+
+    def step(
+        self,
+        *,
+        rem: RemoteState,
+        nav_fresh: bool,
+        nav_active: bool,
+        nav_cmd: np.ndarray,
+        closed_streak_s: float,
+        dt: float = 0.02,
+    ) -> tuple[np.ndarray, bool, str | None]:
+        """Return (cmd_raw[3], auto_mode, transition_event)."""
+        event = None
+        vx_limit = self.ood_max_vx if closed_streak_s >= 0.5 else self.max_vx
+        stick_active = (abs(rem.lx) > 0.0) or (abs(rem.ly) > 0.0) or (abs(rem.rx) > 0.0)
+
+        # Level 2: Instant human takeover on any stick movement or Y button
+        if stick_active or rem.btn_y:
+            if self.auto_mode:
+                self.auto_mode = False
+                event = "manual_override"
+            self._a_hold_ticks = 0
+            self._stale_s = 0.0
+        elif self.nav_enabled and (not self.auto_mode):
+            if rem.btn_a and (not rem.l2) and (not rem.btn_b) and nav_fresh:
+                self._a_hold_ticks += 1
+                if self._a_hold_ticks >= self.engage_hold_ticks:
+                    self.auto_mode = True
+                    self._a_hold_ticks = 0
+                    self._stale_s = 0.0
+                    event = "auto_engaged"
+            else:
+                self._a_hold_ticks = 0
+
+        if self.auto_mode:
+            if not nav_fresh:
+                self._stale_s += float(dt)
+                if self._stale_s >= self.stale_drop_s:
+                    self.auto_mode = False
+                    self._stale_s = 0.0
+                    event = "auto_dropped_watchdog"
+                return np.zeros(3, dtype=np.float32), self.auto_mode, event
+            self._stale_s = 0.0
+            if not nav_active:
+                return np.zeros(3, dtype=np.float32), self.auto_mode, event
+            cmd = np.array(
+                [
+                    np.clip(float(nav_cmd[0]), self.min_vx, vx_limit),
+                    np.clip(float(nav_cmd[1]), -self.max_vy, self.max_vy),
+                    np.clip(float(nav_cmd[2]), -self.max_wz, self.max_wz),
+                ],
+                dtype=np.float32,
+            )
+            return cmd, self.auto_mode, event
+
+        manual_cmd = np.array(
+            [
+                np.clip(rem.ly * self.max_vx, self.min_vx, vx_limit),
+                np.clip(-rem.lx * self.max_vy, -self.max_vy, self.max_vy),
+                np.clip(-rem.rx * self.max_wz, -self.max_wz, self.max_wz),
+            ],
+            dtype=np.float32,
+        )
+        return manual_cmd, self.auto_mode, event
 
 
 class MotorSafetyGuard:
@@ -345,7 +539,7 @@ class FlightRecorder:
         wall_mask: np.ndarray,
         depth_stats: tuple[float, float, float],
     ) -> None:
-        if state == "WALK":
+        if state in ("WALK", "AUTO_WALK"):
             self.total_walk_ticks += 1
             if gate_open:
                 self.gate_open_ticks += 1
@@ -514,7 +708,80 @@ def run_self_test() -> None:
         depth_stats=(0.45, 0.95, 98.0),
     )
     assert len(rec.frames) == 1 and len(rec.depth_frames) == 1
-    print("GO2 PROOF DEPLOY SELF-TEST (10/10 SCENARIOS): PASS")
+
+    # 11. CommandPriorityMux: require 10-tick A hold + fresh nav to engage AUTO
+    mux = CommandPriorityMux(max_vx=0.90, ood_max_vx=0.55, nav_enabled=True)
+    rem_a = RemoteState(btn_a=True)
+    nav_v = np.array([0.75, 0.10, -0.20], dtype=np.float32)
+    for _ in range(12):
+        cmd, auto, _ = mux.step(rem=rem_a, nav_fresh=False, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0)
+        assert not auto and np.allclose(cmd, 0.0)
+    for step in range(10):
+        cmd, auto, ev = mux.step(rem=rem_a, nav_fresh=True, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0)
+        if step < 9:
+            assert not auto
+        else:
+            assert auto and ev == "auto_engaged" and np.allclose(cmd, nav_v)
+
+    # 12. CommandPriorityMux: instant human takeover on stick movement or Y button
+    cmd, auto, ev = mux.step(
+        rem=RemoteState(ly=0.5), nav_fresh=True, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0
+    )
+    assert (not auto) and ev == "manual_override" and np.isclose(cmd[0], 0.45)
+    for _ in range(10):
+        mux.step(rem=rem_a, nav_fresh=True, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0)
+    assert mux.auto_mode
+    cmd, auto, ev = mux.step(
+        rem=RemoteState(btn_y=True), nav_fresh=True, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0
+    )
+    assert (not auto) and ev == "manual_override" and np.allclose(cmd, 0.0)
+
+    # 13. CommandPriorityMux: watchdog stale -> immediate 0 cmd, drops AUTO after 1.0 s
+    for _ in range(10):
+        mux.step(rem=rem_a, nav_fresh=True, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0)
+    assert mux.auto_mode
+    for step in range(50):
+        cmd, auto, ev = mux.step(
+            rem=RemoteState(), nav_fresh=False, nav_active=False, nav_cmd=nav_v, closed_streak_s=0.0, dt=0.02
+        )
+        assert np.allclose(cmd, 0.0)
+        if step == 49:
+            assert (not auto) and ev == "auto_dropped_watchdog"
+
+    # 14. CommandPriorityMux: OOD blind speed cap still applies in AUTO mode!
+    for _ in range(10):
+        mux.step(rem=rem_a, nav_fresh=True, nav_active=True, nav_cmd=nav_v, closed_streak_s=0.0)
+    cmd, auto, _ = mux.step(
+        rem=RemoteState(), nav_fresh=True, nav_active=True, nav_cmd=np.array([0.90, 0.0, 0.0], np.float32),
+        closed_streak_s=0.80,
+    )
+    assert auto and np.isclose(cmd[0], 0.55)
+
+    # 15. Live loopback NavUdpBridge round-trip (cmd RX + status TX + watchdog)
+    rx_status = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx_status.bind(("127.0.0.1", 0))
+    rx_status.settimeout(0.5)
+    tx_port = int(rx_status.getsockname()[1])
+    bridge = NavUdpBridge(host="127.0.0.1", rx_port=0, tx_port=tx_port, watchdog_s=0.30)
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        t0 = time.monotonic()
+        sender.sendto(json.dumps({"seq": 1, "ts": t0, "nav_active": True, "vx": 0.72, "vy": -0.05, "wz": 0.15}).encode(), ("127.0.0.1", bridge.rx_port))
+        time.sleep(0.01)
+        fresh, active, ncmd, age_ms = bridge.poll(t0 + 0.02)
+        assert fresh and active and np.allclose(ncmd, [0.72, -0.05, 0.15]) and age_ms < 50.0
+        fresh2, active2, _, _ = bridge.poll(t0 + 0.50)
+        assert (not fresh2) and (not active2)
+        bridge.publish_status({"state": "WALK", "gate_open": True, "auto_mode": True})
+        st_raw, _ = rx_status.recvfrom(1024)
+        st = json.loads(st_raw.decode("utf-8"))
+        assert st["state"] == "WALK" and st["gate_open"] is True and st["auto_mode"] is True
+    finally:
+        bridge.close()
+        sender.close()
+        rx_status.close()
+
+    print("GO2 PROOF DEPLOY SELF-TEST (15/15 SCENARIOS): PASS")
 
 
 def parse_args():
@@ -546,6 +813,10 @@ def parse_args():
     p.add_argument("--max_tilt_deg", type=float, default=65.0, help="Hard body-tilt E-stop angle (deg; default 65).")
     p.add_argument("--lowstate_timeout", type=float, default=0.30, help="rt/lowstate timeout before damping E-stop (s; default 0.30 for WSL2).")
     p.add_argument("--stand_time", type=float, default=3.0, help="Cosine stand-up duration (s).")
+    p.add_argument("--nav_udp", action="store_true", help="Enable loopback UDP bridge for high-level autonomous navigation.")
+    p.add_argument("--nav_rx_port", type=int, default=15001, help="Loopback UDP port receiving high-level cmd_vel JSON.")
+    p.add_argument("--nav_tx_port", type=int, default=15002, help="Loopback UDP port publishing low-level status JSON.")
+    p.add_argument("--nav_watchdog", type=float, default=0.30, help="External nav command watchdog timeout (s).")
     p.add_argument("--log_dir", type=str, default=str(_REPO_ROOT / "logs/go2_runs"), help="Directory to write black-box flight recorder logs.")
     p.add_argument("--dry_run", action="store_true", help="Compute actions without publishing rt/lowcmd (zero motor commands).")
     args = p.parse_args()
@@ -757,6 +1028,24 @@ def main():
         tau_max_calf=args.tau_max_calf,
     )
     recorder = FlightRecorder(max_frames=250, max_depth_frames=25)
+    nav_bridge = None
+    if args.nav_udp:
+        nav_bridge = NavUdpBridge(
+            rx_port=args.nav_rx_port,
+            tx_port=args.nav_tx_port,
+            watchdog_s=args.nav_watchdog,
+        )
+        print(
+            f"[INIT] Nav UDP bridge active: RX=127.0.0.1:{nav_bridge.rx_port}, "
+            f"TX=127.0.0.1:{nav_bridge.tx_port}, watchdog={args.nav_watchdog:.2f}s"
+        )
+    mux = CommandPriorityMux(
+        max_vx=args.max_vx,
+        max_vy=args.max_vy,
+        max_wz=args.max_wz,
+        ood_max_vx=args.ood_max_vx,
+        nav_enabled=bool(args.nav_udp),
+    )
 
     cam_thread = None
     if not args.blind_only:
@@ -887,12 +1176,14 @@ def main():
             init_depth_norm=init_depth,
         )
         guard.reset()
+        mux.reset()
 
+        nav_hint = " Hold [A] 0.2s for AUTO nav, move stick or [Y] for instant MANUAL override." if args.nav_udp else ""
         print(
             f"[WALK] 50 Hz PROOF active (blind={args.blind_only}, kp={args.kp}, kd={args.kd}, "
             f"tau_env=({args.tau_max_hip:.0f},{args.tau_max_thigh:.0f},{args.tau_max_calf:.0f})Nm, "
             f"tilt<{args.max_tilt_deg:.0f}deg, lowstate<{args.lowstate_timeout:.2f}s). "
-            f"Press [B] for smooth lie-down, [L2+B] or Ctrl+C for instant E-stop."
+            f"Press [B] for smooth lie-down, [L2+B] or Ctrl+C for instant E-stop.{nav_hint}"
         )
 
         next_tick = time.monotonic()
@@ -956,16 +1247,22 @@ def main():
                 if next_depth_tick < now - 0.15:
                     next_depth_tick = now + 0.05
 
-            # Smooth joystick command ramp (with automatic OOD blind speed cap)
-            vx_limit = args.ood_max_vx if closed_streak_s >= 0.5 else args.max_vx
-            cmd_raw = np.array(
-                [
-                    np.clip(rem.ly * args.max_vx, -0.40, vx_limit),
-                    np.clip(-rem.lx * args.max_vy, -args.max_vy, args.max_vy),
-                    np.clip(-rem.rx * args.max_wz, -args.max_wz, args.max_wz),
-                ],
-                dtype=np.float32,
+            # Priority MUX (L2+B > B > stick/Y manual override > Remote A AUTO nav)
+            if nav_bridge is not None:
+                nav_fresh, nav_active, nav_cmd, nav_age_ms = nav_bridge.poll(now)
+            else:
+                nav_fresh, nav_active, nav_cmd, nav_age_ms = False, False, np.zeros(3, dtype=np.float32), 9999.0
+
+            cmd_raw, auto_mode, mux_event = mux.step(
+                rem=rem,
+                nav_fresh=nav_fresh,
+                nav_active=nav_active,
+                nav_cmd=nav_cmd,
+                closed_streak_s=closed_streak_s,
+                dt=dt,
             )
+            if mux_event is not None:
+                print(f"\n[MUX] {mux_event} (auto_mode={auto_mode}, nav_age={nav_age_ms:.0f}ms)")
             cmd_vel = cmd_vel + np.clip(cmd_raw - cmd_vel, -max_step_cmd, max_step_cmd)
 
             res = ctrl.step(ang_vel, proj_g, cmd_vel, q, dq)
@@ -973,7 +1270,7 @@ def main():
 
             recorder.record_tick(
                 t_s=now - t_run0,
-                state="WALK",
+                state="AUTO_WALK" if auto_mode else "WALK",
                 lowstate_age_ms=lowstate_age_ms,
                 depth_age_ms=last_depth_age_ms,
                 gate_open=res.gate_open,
@@ -1002,11 +1299,28 @@ def main():
             if pub is not None:
                 pub.Write(build_lowcmd(out.q_cmd, kp=args.kp, kd=args.kd))
 
+            # Publish 25 Hz low-level status (incl. PROOF gate_open!) to high-level nav stack
+            if nav_bridge is not None and (step_cnt % 2 == 0):
+                nav_bridge.publish_status(
+                    {
+                        "t_s": round(now - t_run0, 4),
+                        "state": "WALK",
+                        "auto_mode": bool(auto_mode),
+                        "gate_open": bool(res.gate_open),
+                        "gate_closed_s": round(closed_streak_s, 3),
+                        "tilt_deg": round(tilt_deg, 2),
+                        "cmd_vel": [round(float(cmd_vel[0]), 4), round(float(cmd_vel[1]), 4), round(float(cmd_vel[2]), 4)],
+                        "max_tau_est": round(float(np.max(np.abs(tau_est))), 2),
+                        "nav_age_ms": round(float(nav_age_ms), 1),
+                    }
+                )
+
             step_cnt += 1
             if step_cnt % 10 == 0:
                 mode = "VISION" if res.gate_open else "BLIND_FALLBACK"
+                src = "AUTO" if auto_mode else "MAN "
                 print(
-                    f"\r[50Hz] {mode:14s} | cmd=({cmd_vel[0]:+.2f},{cmd_vel[1]:+.2f},{cmd_vel[2]:+.2f}) | "
+                    f"\r[50Hz] {src} {mode:14s} | cmd=({cmd_vel[0]:+.2f},{cmd_vel[1]:+.2f},{cmd_vel[2]:+.2f}) | "
                     f"tilt={tilt_deg:4.1f}deg | tau_pk={float(np.max(np.abs(tau_est))):4.1f}Nm | "
                     f"ls={lowstate_age_ms:4.0f}ms | clip={recorder.torque_clip_ticks} wall={recorder.soft_wall_ticks}   ",
                     end="",
@@ -1048,6 +1362,9 @@ def main():
             time.sleep(0.01)
         if cam_thread is not None:
             cam_thread.stop()
+        if nav_bridge is not None:
+            nav_bridge.publish_status({"state": "EXIT", "auto_mode": False, "gate_open": False, "stop_reason": stop_reason})
+            nav_bridge.close()
 
         run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = pathlib.Path(args.log_dir) / run_tag
