@@ -539,6 +539,326 @@ CheckMode: (0, {'form': '0', 'name': 'mcf'})
 
 `SKIPPED`。本轮未启动运动策略，未发布 `rt/lowcmd`。
 
+### 5.6 机载复测（`4f07d92`）
+
+**释放 `mcf` 前后，探针报告的 L1 原始点云频率均为 15.4 Hz。** 释放后的 5 秒窗口内没有收到去畸变点云。原厂模式已一次恢复，并通过独立查询核验。
+
+| 话题 | 原厂 `mcf` | 释放后 |
+|---|---:|---:|
+| L1 原始点云 | 15.4 Hz | 15.4 Hz |
+| L1 去畸变点云 | 15.2 Hz | 0.0 Hz |
+| 机身状态 | 499.0 Hz | 500.2 Hz |
+| L1 IMU | 未测得 | 未测得 |
+
+表格使用 SDK2 探针的 `*_hz` 原值。部分消息累计数与频率乘以 5 秒的结果不一致，下方保留原始计数与频率。两次采样中，SDK2 都因缺少 `Imu_` 跳过了雷达 IMU 订阅，Foxy 测频子进程都返回 `N/A (CalledProcessError)`。据此无法判断雷达 IMU 是否持续出流。
+
+#### 任务 1 机载自检
+
+WSL 通过 SCP 将这一版本的 `deploy/` 同步到 Jetson 的独立工作目录。26 个文件在测试前后均通过 SHA-256 校验。两项自检在机载 PROOF 虚拟环境中执行，退出码均为 0。
+
+`python3 deploy/go2_proof_deploy.py --self_test`
+
+```text
+GO2 PROOF DEPLOY SELF-TEST (15/15 SCENARIOS): PASS
+```
+
+`python3 deploy/nav/test_nav_offline.py`
+
+```text
+DEPLOY/NAV OFFLINE TESTS (5/5): PASS | map=13.41ms astar=8.68ms mppi=5.43ms | A* max|y|: VISION=0.05m (straight climb) vs BLIND=1.85m (safe detour)!
+```
+
+#### 任务 2 原厂模式采样
+
+机载网卡为 `eth10`。采样前后模式查询结果一致。
+
+```text
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+```
+
+`python3 deploy/nav/probe_jetson_l1.py --iface eth10 --seconds 5`
+
+<details>
+<summary>原厂模式下的完整探针输出</summary>
+
+```json
+{
+  "system": {
+    "os_release": "PRETTY_NAME=\"Ubuntu 20.04.5 LTS\"",
+    "l4t_jetpack": "# R35 (release), REVISION: 3.1, GCID: 32827747, BOARD: t186ref, EABI: aarch64, DATE: Sun Mar 19 15:19:21 UTC 2023",
+    "arch": "aarch64",
+    "python": "3.8.10",
+    "cpu_count": 4,
+    "disk_root": "/dev/nvme0n1p1  469G   26G  424G   6% /",
+    "mem": "Mem:           15Gi       902Mi        13Gi        20Mi       819Mi        13Gi",
+    "ros2_opt_distros": [
+      "foxy",
+      "noetic"
+    ],
+    "colcon": "yes",
+    "docker": "Docker version 24.0.5, build 24.0.5-0ubuntu1~20.04.1",
+    "nvidia_docker": "yes",
+    "cmake": "cmake version 3.16.3",
+    "gpp": "g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0",
+    "py_numpy": "1.24.4",
+    "py_onnxruntime": "1.18.1",
+    "py_cv2": "4.10.0",
+    "py_pyrealsense2": "installed",
+    "py_unitree_sdk2py": "installed",
+    "py_rclpy": "missing",
+    "py_torch": "missing"
+  },
+  "utlidar_sdk2": {
+    "duration_s": 5.0,
+    "available_sensor_idls": [
+      "PointCloud2_",
+      "PointField_"
+    ],
+    "subscribed_topics": [
+      "rt/utlidar/cloud",
+      "rt/utlidar/cloud_deskewed",
+      "rt/lowstate"
+    ],
+    "skipped_topics": {
+      "rt/utlidar/imu": "Imu_ not in unitree_sdk2py.idl.sensor_msgs.msg.dds_ (use ROS2 Foxy probe)"
+    },
+    "cloud_msgs": 123,
+    "cloud_deskewed_msgs": 123,
+    "imu_msgs": 0,
+    "lowstate_msgs": 4003,
+    "last_cloud_points": 3636,
+    "cloud_frame_id": "utlidar_lidar",
+    "cloud_point_step": 32,
+    "cloud_fields": [
+      {
+        "name": "x",
+        "offset": 0,
+        "datatype": 7
+      },
+      {
+        "name": "y",
+        "offset": 4,
+        "datatype": 7
+      },
+      {
+        "name": "z",
+        "offset": 8,
+        "datatype": 7
+      },
+      {
+        "name": "intensity",
+        "offset": 16,
+        "datatype": 7
+      },
+      {
+        "name": "ring",
+        "offset": 20,
+        "datatype": 4
+      },
+      {
+        "name": "time",
+        "offset": 24,
+        "datatype": 7
+      }
+    ],
+    "imu_frame_id": "",
+    "error": null,
+    "cloud_hz": 15.4,
+    "cloud_deskewed_hz": 15.2,
+    "imu_hz": 0.0,
+    "lowstate_hz": 499.0
+  },
+  "utlidar_ros2_foxy": {
+    "ros2_available": true,
+    "utlidar_topics": [],
+    "utlidar_imu_hz": "N/A",
+    "utlidar_cloud_hz": "N/A",
+    "ros2_hz_raw": "N/A (CalledProcessError)"
+  }
+}
+```
+
+</details>
+
+主目录搜索比第 5.2 节多出 `<WORKSPACE>/deploy/slam`，该目录来自本次 SCP 同步。其余 68 行脱敏结果与第 5.2 节一致。本轮未安装或启动 Point-LIO。
+
+<details>
+<summary>ROS 目录与主目录搜索的完整输出</summary>
+
+```text
+total 16
+drwxr-xr-x  4 <OWNER> <GROUP> 4096 Nov  6  2023 .
+drwxr-xr-x  6 <OWNER> <GROUP> 4096 Feb 21  2024 ..
+drwxr-xr-x 10 <OWNER> <GROUP> 4096 Aug 24 15:42 foxy
+drwxr-xr-x  7 <OWNER> <GROUP> 4096 Sep  1  2023 noetic
+<WORKSPACE>/deploy/slam
+~/.ros/log/lio_sam_ros2_imageProjection_13349_1699348410466.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_21823_1699348525845.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_13020_1699348294232.log
+~/.ros/log/lio_sam_ros2_imageProjection_10382_1699347975811.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10848_1699348198125.log
+~/.ros/log/UnitreeSlam_21611_1699348476182.log
+~/.ros/log/UnitreeSlam_4394_12782444.log
+~/.ros/log/lio_sam_ros2_featureExtraction_4427_1699347679380.log
+~/.ros/log/lio_sam_ros2_imageProjection_10153_1699347969849.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_13343_1699348410451.log
+~/.ros/log/lio_sam_ros2_featureExtraction_13351_1699348410541.log
+~/.ros/log/lio_sam_ros2_mapOptmization_16758_1699348433072.log
+~/.ros/log/UnitreeSlam_10273_1699347960510.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_13016_1699348294213.log
+~/.ros/log/UnitreeSlam_2801_20032515.log
+~/.ros/log/UnitreeSlam_12662_1699348141407.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10155_1699347969986.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_4423_1699347679333.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10830_1699348198048.log
+~/.ros/log/UnitreeSlam_3265_5800896.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_16728_1699348432612.log
+~/.ros/log/lio_sam_ros2_imageProjection_4425_1699347679215.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10824_1699348197886.log
+~/.ros/log/UnitreeSlam_4107_1699347628315.log
+~/.ros/log/lio_sam_ros2_IniPoseFromText_13325_1699348408393.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10410_1699347976023.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_4419_1699347679217.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10151_1699347969957.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10826_1699348197888.log
+~/.ros/log/lio_sam_ros2_featureExtraction_13024_1699348294364.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_13018_1699348294200.log
+~/.ros/log/UnitreeSlam_4693_19420771.log
+~/.ros/log/lio_sam_ros2_mapOptmization_21865_1699348526089.log
+~/.ros/log/lio_sam_ros2_mapOptmization_13026_1699348294515.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10376_1699347975770.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10407_1699347975971.log
+~/.ros/log/lio_sam_ros2_imageProjection_21829_1699348525845.log
+~/.ros/log/UnitreeSlam_16617_1699348409849.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_16726_1699348432609.log
+~/.ros/log/lio_sam_ros2_imageProjection_10828_1699348198018.log
+~/.ros/log/lio_sam_ros2_featureExtraction_21838_1699348526090.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_21827_1699348525845.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10822_1699348197910.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10147_1699347969849.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10149_1699347969848.log
+~/.ros/log/lio_sam_ros2_imageProjection_16730_1699348432760.log
+~/.ros/log/lio_sam_ros2_mapOptmization_4429_1699347679710.log
+~/.ros/log/UnitreeSlam_4115_1699347700739.log
+~/.ros/log/lio_sam_ros2_featureExtraction_16755_1699348432787.log
+~/.ros/log/lio_sam_ros2_globalLocalize_13353_1699348410972.log
+~/.ros/log/UnitreeSlam_9966_1699347922627.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10378_1699347975765.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_4421_1699347679221.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10380_1699347975768.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_16724_1699348432613.log
+~/.ros/log/lio_sam_ros2_dogOdomForReloc_13345_1699348410426.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_13347_1699348410473.log
+~/.ros/log/UnitreeSlam_10692_1699348162530.log
+~/.ros/log/lio_sam_ros2_imageProjection_13022_1699348294226.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10160_1699347970245.log
+~/.ros/log/UnitreeSlam_3329_5818904.log
+~/.ros/log/UnitreeSlam_10291_1699347837657.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_21825_1699348525839.log
+```
+
+</details>
+
+#### 任务 3 释放后采样与恢复
+
+现场确认 Go2 完全趴地静止后，执行一次 `ReleaseMode()` 并运行同一探针。
+
+```text
+Before: (0, {'form': '0', 'name': 'mcf'})
+Release: (0, None)
+After: (0, {'form': '0', 'name': ''})
+```
+
+<details>
+<summary>释放后的 SDK2 和 ROS 2 Foxy 输出</summary>
+
+```json
+{
+  "utlidar_sdk2": {
+    "duration_s": 5.0,
+    "available_sensor_idls": [
+      "PointCloud2_",
+      "PointField_"
+    ],
+    "subscribed_topics": [
+      "rt/utlidar/cloud",
+      "rt/utlidar/cloud_deskewed",
+      "rt/lowstate"
+    ],
+    "skipped_topics": {
+      "rt/utlidar/imu": "Imu_ not in unitree_sdk2py.idl.sensor_msgs.msg.dds_ (use ROS2 Foxy probe)"
+    },
+    "cloud_msgs": 122,
+    "cloud_deskewed_msgs": 0,
+    "imu_msgs": 0,
+    "lowstate_msgs": 3964,
+    "last_cloud_points": 3873,
+    "cloud_frame_id": "utlidar_lidar",
+    "cloud_point_step": 32,
+    "cloud_fields": [
+      {
+        "name": "x",
+        "offset": 0,
+        "datatype": 7
+      },
+      {
+        "name": "y",
+        "offset": 4,
+        "datatype": 7
+      },
+      {
+        "name": "z",
+        "offset": 8,
+        "datatype": 7
+      },
+      {
+        "name": "intensity",
+        "offset": 16,
+        "datatype": 7
+      },
+      {
+        "name": "ring",
+        "offset": 20,
+        "datatype": 4
+      },
+      {
+        "name": "time",
+        "offset": 24,
+        "datatype": 7
+      }
+    ],
+    "imu_frame_id": "",
+    "error": null,
+    "cloud_hz": 15.4,
+    "cloud_deskewed_hz": 0.0,
+    "imu_hz": 0.0,
+    "lowstate_hz": 500.2
+  },
+  "utlidar_ros2_foxy": {
+    "ros2_available": true,
+    "utlidar_topics": [],
+    "utlidar_imu_hz": "N/A",
+    "utlidar_cloud_hz": "N/A",
+    "ros2_hz_raw": "N/A (CalledProcessError)"
+  }
+}
+```
+
+</details>
+
+探针退出后立即执行 `python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport`。最后一行是命令结束后的独立查询结果。
+
+```text
+[MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+[MSC] SelectMode('mcf') -> code=0
+[MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
+```
+
+#### 任务 4
+
+`SKIPPED`。任务 1–3 未发布 `rt/lowcmd`，未启动运动策略。
+
 ---
 
 ## 6. 补测任务（已修复 `Imu_` 导入隔离与 `--restore_sport` `mcf` 优先顺序，仅需 2 分钟）
