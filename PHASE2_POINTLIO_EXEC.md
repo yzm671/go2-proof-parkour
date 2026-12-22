@@ -125,3 +125,70 @@ deploy/slam/build_and_export_arm64.sh: line 13: docker: command not found
 
 ### 5.4 任务 4（可选）：Phase 0 `fake_nav_sender.py` 地面接管与看门狗结果
 - 状态：`PENDING`
+
+---
+
+## 6. 零 Docker 方案（主路径）：原生 ROS 2 Foxy 在 Go2 机载 Jetson Orin NX 上直接编译运行 `Point-LIO`
+
+> **为什么改为原生 Foxy 直接编译？**  
+> 1. 刚才确认 WSL 没有 Docker；  
+> 2. 我们核查了 `dfloreaa/point_lio_ros2` 源码，其全部 C++ 头文件（`rclcpp`、`pcl_conversions.h`、`tf2_ros`、`Eigen3`）**100% 兼容 Ubuntu 20.04 + ROS 2 Foxy**；  
+> 3. Go2 机载板**已经自带 `/opt/ros/foxy` + `colcon` + `g++ 9.4.0` + `cmake 3.16.3`**，且之前跑过 `lio_sam_ros2`。只需在 WSL 克隆 ~2 MB 源码传上机载板即可离线原生编译，完全不需要 Docker！
+
+> **严格规则**：只在分支 `feat/parkour-nav` 操作，不要改代码，结果脱敏后填入第 6.5 节并只提交 `PHASE2_POINTLIO_EXEC.md`。
+
+### 步骤 6.1：在 WSL 拉取最新分支 + 克隆 `point_lio_ros2` 源码，一并 `scp` 同步到机载板
+```bash
+# 在 WSL 仓库根目录执行：
+git fetch origin && git checkout feat/parkour-nav && git pull origin feat/parkour-nav
+git clone --depth 1 https://github.com/dfloreaa/point_lio_ros2.git /tmp/point_lio_ros2
+
+# 将最新 deploy/ 与 /tmp/point_lio_ros2 传到机载板（替换 <JETSON_HOST> 与 <JETSON_REPO_DIR>）
+scp -r deploy/ <JETSON_HOST>:<JETSON_REPO_DIR>/
+scp -r /tmp/point_lio_ros2 <JETSON_HOST>:/tmp/point_lio_ros2
+```
+
+### 步骤 6.2：在机载板检查 Foxy 依赖 & 只读测 `/utlidar/cloud` 和 `/utlidar/imu`（自动清除 `.venv` 干扰！）
+在 Go2 机载 Jetson Orin NX 的 `<JETSON_REPO_DIR>` 目录执行（**先在原厂 `mcf` 模式下只读检查**）：
+```bash
+chmod +x deploy/slam/run_native_foxy.sh
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh check
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh probe_ros2
+```
+
+### 步骤 6.3：在机载板离线编译 `point_lio_ros2`（如果 6.2 全部依赖 `[OK]`）
+```bash
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh build /tmp/point_lio_ros2
+```
+*(若 6.2 显示缺少个别包导致编译失败，直接把 `check` 和编译报错原样贴到 6.5 节并推上来即可，我们马上帮你处理离线依赖！)*
+
+### 步骤 6.4（若 6.2/6.3 成功）：狗趴地静止释放 `mcf` 后验证 `probe_ros2` 并立即恢复 `mcf`
+```bash
+# 确认机器狗完全趴地静止！
+python3 -c "
+import time
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+ChannelFactoryInitialize(0, 'eth10')
+msc = MotionSwitcherClient(); msc.SetTimeout(5.0); msc.Init()
+print('Release:', msc.ReleaseMode()); time.sleep(0.5); print('After:', msc.CheckMode())
+"
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh probe_ros2
+python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
+```
+
+### 6.5 原生 Foxy 方案执行结果回填（填完仅 commit & push `PHASE2_POINTLIO_EXEC.md`）
+```text
+--- 6.2 check 输出 ---
+(在此粘贴)
+
+--- 6.2 mcf 下 probe_ros2 输出 ---
+(在此粘贴)
+
+--- 6.3 colcon build 结果（成功/报错） ---
+(在此粘贴)
+
+--- 6.4 释放 mcf 后 probe_ros2 与 --restore_sport 输出 ---
+(在此粘贴)
+```
+
