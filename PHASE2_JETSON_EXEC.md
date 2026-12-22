@@ -303,3 +303,55 @@ CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ### 5.4 任务 4（可选）：Phase 0 `--nav_udp` 接管与看门狗实机结果
 
 - 状态：`SKIPPED`
+
+---
+
+## 6. 补测任务（已修复 `Imu_` 导入隔离与 `--restore_sport` `mcf` 优先顺序，仅需 2 分钟）
+
+> **修复说明**：
+> 1. `deploy/nav/probe_jetson_l1.py` 已改为各话题独立导入（`unitree_sdk2py 1.0.1` 缺少 `Imu_` 不再阻塞 `PointCloud2_` / `LowState_`），并自动附加调用系统自带 `/opt/ros/foxy` + `/usr/bin/python3` 的只读探针同步采集 `/utlidar/imu` 频率与 ROS 2 话题列表。
+> 2. `deploy/go2_proof_deploy.py --restore_sport` 已改为优先调用 `SelectMode('mcf')`（避免先调 `normal` 触发 `7002` 冷却）。
+
+请把更新后的 `deploy/nav/probe_jetson_l1.py` 与 `deploy/go2_proof_deploy.py` 同步到机载 Jetson Orin NX，**全程严禁发任何电机指令**，依次跑完以下 2 步（网卡仍为 `eth10`）：
+
+### 补测 A：原厂 `mcf` 模式下只读探测 L1 点云、点云字段布局与 IMU 频率
+```bash
+python3 deploy/nav/probe_jetson_l1.py --iface eth10 --seconds 5
+```
+
+### 补测 B：机器狗**完全趴地静止**状态下释放 `mcf`，只读验证 L1 原始点云与 IMU 是否持续出流，然后用修复后的 `--restore_sport` 一键恢复 `mcf`
+```bash
+# 1. 释放 mcf（确保狗完全趴地静止！）
+python3 -c "
+import time
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+ChannelFactoryInitialize(0, 'eth10')
+msc = MotionSwitcherClient(); msc.SetTimeout(5.0); msc.Init()
+print('Release:', msc.ReleaseMode()); time.sleep(0.5); print('After:', msc.CheckMode())
+"
+
+# 2. 只读探测 5 秒（核心确认释放后 cloud_hz 与 utlidar_imu_hz 是否仍正常出流！）
+python3 deploy/nav/probe_jetson_l1.py --iface eth10 --seconds 5
+
+# 3. 验证修复后的 --restore_sport 是否一次恢复 mcf
+python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
+```
+
+### 6.1 补测 A 回填（`mcf` 模式下 `utlidar_sdk2` + `utlidar_ros2_foxy`）
+```json
+{
+  "todo": "在此粘贴补测 A 的 utlidar_sdk2 与 utlidar_ros2_foxy 输出（脱敏）"
+}
+```
+
+### 6.2 补测 B 回填（释放 `mcf` 后的 L1 出流 + `--restore_sport` 恢复结果）
+```json
+{
+  "todo": "在此粘贴补测 B 的 utlidar_sdk2 与 utlidar_ros2_foxy 输出（脱敏）"
+}
+```
+```text
+(在此粘贴 --restore_sport 的输出)
+```
+

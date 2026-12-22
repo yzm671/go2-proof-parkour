@@ -843,12 +843,15 @@ def _handle_motion_switcher(action: str) -> None:
         print(f"[MSC] ReleaseMode() -> code={rc}")
         time.sleep(0.5)
     elif action == "restore":
-        for mode_name in ("normal", "mcf"):
+        for mode_name in ("mcf", "normal"):
             res = msc.SelectMode(mode_name)
             rc = res[0] if isinstance(res, tuple) else res
             print(f"[MSC] SelectMode('{mode_name}') -> code={rc}")
             if rc == 0:
+                time.sleep(0.5)
+                print(f"[MSC] Verified mode: {msc.CheckMode()}")
                 return
+            time.sleep(1.2)
 
 
 class D435iDepthThread:
