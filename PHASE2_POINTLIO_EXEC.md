@@ -1,0 +1,121 @@
+# Phase 2 实施任务单：Go2 机载 Jetson Orin NX 部署 `Point-LIO`（路线 A，分支 `feat/parkour-nav`）
+
+> **为什么采用自包含 `linux/arm64` Docker 方案？**  
+> Go2 机载板无外网、原生系统为 Ubuntu 20.04（Foxy），而离线补齐 `pcl_ros` + `rmw_cyclonedds_cpp` 极易卡在缺包；机载板已实测自带 **`Docker 24.0.5` + `424 GiB` 空闲硬盘 + `13 GiB` 空闲内存**。  
+> 在有网的 WSL 电脑上把 `ROS 2 Humble + CycloneDDS + dfloreaa/point_lio_ros2 (L1 适配) + deploy/nav` 打成一个自包含 `arm64` 镜像，`scp` 传上机载板 `docker load` 即可零依赖运行，**完全不污染机载原厂系统与 PROOF 底层虚拟环境**，通过 `--net=host` 与宿主机 `go2_proof_deploy.py --nav_udp` 无缝通信！
+
+> **严格规则**：
+> 1. 仅在分支 **`feat/parkour-nav`** 上操作，严禁改动 `main` 分支，严禁重写 `deploy/` 下脚本；
+> 2. 隐私脱敏：回填到第 5 节并 push 前去除所有 IP、主机名、账号密码与个人路径；
+> 3. 安全底线：任务 2–3 为只读 SLAM 建图测试，任务 4（Phase 0 地面接管测试）与任务 3 走圈均需在现场操作者监护下执行。
+
+---
+
+## 任务 1：在 WSL 电脑构建 `linux/arm64` 离线镜像并传至 Go2 机载板
+
+在有外网的 **WSL 电脑**仓库目录执行：
+
+```bash
+git fetch origin
+git checkout feat/parkour-nav
+git pull origin feat/parkour-nav
+
+# 先跑一下本地外参反演自检（1 秒，确认 PASS）
+python3 deploy/nav/ros2_nav_node.py --self_test
+
+# 构建自包含 ARM64 镜像并导出压缩包（首次约 5-10 分钟）
+bash deploy/slam/build_and_export_arm64.sh /tmp/proof_go2_pointlio_nav_arm64.tar.gz
+```
+
+*(如果 WSL 电脑没有安装 Docker Desktop/buildx，请直接把报错贴入第 5.1 节，我们立刻切备用方案在 4090 服务器构建或给原生 Foxy 编译包！)*
+
+镜像打好后，通过 `scp` 传到 Go2 机载 Jetson Orin NX 并导入（同时把最新 `deploy/go2_proof_deploy.py` 同步到机载工作目录）：
+
+```bash
+scp /tmp/proof_go2_pointlio_nav_arm64.tar.gz <JETSON_HOST>:/tmp/
+ssh <JETSON_HOST> "docker load -i /tmp/proof_go2_pointlio_nav_arm64.tar.gz && docker images proof-go2-pointlio-nav"
+```
+
+---
+
+## 任务 2（只读验证）：在机载板容器内确认 `/utlidar/cloud` 与 `/utlidar/imu` 出流（含释放 `mcf` 后）
+
+在 **Go2 机载 Jetson Orin NX** 上执行（严禁发电机指令）：
+
+```bash
+# 2A. 原厂 mcf 模式下只读探测 5 秒
+docker run --rm --net=host -e GO2_IFACE=eth10 proof-go2-pointlio-nav:humble probe_ros2
+
+# 2B. 确认 Go2 完全趴地静止 -> 释放 mcf -> 容器只读探测 5 秒 -> 立即恢复 mcf
+python3 -c "
+import time
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+ChannelFactoryInitialize(0, 'eth10')
+msc = MotionSwitcherClient(); msc.SetTimeout(5.0); msc.Init()
+print('Release:', msc.ReleaseMode()); time.sleep(0.5); print('After:', msc.CheckMode())
+"
+docker run --rm --net=host -e GO2_IFACE=eth10 proof-go2-pointlio-nav:humble probe_ros2
+python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
+```
+
+**验收目标**：释放 `mcf` 后 `/utlidar/cloud` 约 `15.6 Hz`、`/utlidar/imu` 约 `200–250 Hz` 且 `|acc| ≈ 9.81 m/s²`（或 `1.0`——**务必记录 `|acc|` 数值**，若输出为 `1.0` 单位是 `g`，我们立刻把 `acc_norm` 改成 `1.0`！）。
+
+---
+
+## 任务 3（Phase 2 核心验收）：`Point-LIO` 实机走圈定位与建图精度验证（仅人工遥控 PROOF，不开 AUTO）
+
+1. 机载终端 1 启动容器 `slam_only`（只读建图与位姿监控，绝不发非零 `cmd_vel`）：
+   ```bash
+   docker run --rm -it --net=host --ipc=host -e GO2_IFACE=eth10 proof-go2-pointlio-nav:humble slam_only
+   ```
+   确认终端每秒稳定打印：
+   `[SLAM] odom=15.xHz cloud=15.xHz | base=(+0.00,+0.00,+0.xx)m yaw=+0.0deg | dist_origin=0.00m`
+   **特别核对**：机器狗向前迈步时 `base.x` 是否增加（验证倒装 L1 外参已正确转正、不是倒着走！）；原地左转时 `yaw` 是否增加（逆时针为正）。
+2. 机载终端 2 启动宿主机 PROOF 底层（**手动模式**，`--nav_udp` 先不按 `A`，仅人工遥控）：
+   ```bash
+   python3 deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --max_vx 0.65
+   ```
+3. 人工遥控 Go2 在室内走一个 **约 `3 m × 3 m` 闭环回到起点**（可顺便上下一次 `10–15 cm` 台阶），最后单按 **`B`** 平滑趴下：
+   - 记录回到起点时的 `dist_origin`（目标 `< 0.20 m`）与 `z_map` 地面高度是否平稳不歪斜；
+   - 记录 `go2_proof_deploy.py` 结束生成的 `summary.json` 中 `max_lowstate_age_ms`（确认与 Point-LIO 并行时仍 `< 10 ms`，零干扰）。
+
+---
+
+## 任务 4（可选顺手验完 Phase 0）：平地验证 `AUTO ↔ MANUAL` 接管与 `0.30 s` 看门狗
+
+若现场方便，可按 `PHASE2_JETSON_EXEC.md` 任务 4 用 `deploy/nav/fake_nav_sender.py --vx 0.30` 在平地花 2 分钟顺手验完长按 `A` 切 `AUTO`、拨摇杆瞬间回 `MAN`、`Ctrl+C` 0.30 s 自动刹停。
+
+---
+
+## 5. 实机执行结果回填（填完后 commit & push 到 `feat/parkour-nav`）
+
+> ```bash
+> git add PHASE2_POINTLIO_EXEC.md
+> git commit -m "Record Phase 2 Point-LIO ARM64 Docker bring-up and slam_only loop test results"
+> git push origin feat/parkour-nav
+> ```
+
+### 5.1 任务 1：ARM64 镜像构建与导入结果
+```text
+(记录镜像大小与 docker load 结果，或报错信息)
+```
+
+### 5.2 任务 2：`probe_ros2`（`mcf` 与释放后 `/utlidar/cloud` + `/utlidar/imu` + `|acc|`）
+```text
+(在此粘贴 2A 与 2B 的 [RESULT] 输出)
+```
+
+### 5.3 任务 3：`slam_only` + PROOF 手动走圈闭环结果
+- 向前走 `base.x` 方向正确性 / 左转 `yaw` 符号：`PENDING`
+- 闭环回起点误差 `dist_origin` / 频率 `odom Hz` / `cloud Hz`：`PENDING`
+- 并行运行时底层 `summary.json` 的 `max_lowstate_age_ms` 与 `stop_reason`：
+```text
+(在此粘贴关键终端行与 summary.json 摘要)
+```
+
+### 5.4 任务 4（可选）：Phase 0 `fake_nav_sender.py` 地面接管与看门狗结果
+- 状态：`PENDING / PASS / SKIPPED`
+```text
+(选填)
+```

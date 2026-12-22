@@ -1,0 +1,63 @@
+# Tuned Point-LIO ROS 2 configuration for Unitree Go2 EDU built-in L1 4D LiDAR
+# Verified field layout from live Go2 hardware:
+#   topic: /utlidar/cloud (DDS rt/utlidar/cloud), 15.6 Hz, ~3900-4100 pts/scan
+#   point_step: 32 bytes (x:0, y:4, z:8, intensity:16, ring:20, time:24)
+#   frame_id: utlidar_lidar
+/**:
+    ros__parameters:
+        common:
+            lid_topic: "/utlidar/cloud"
+            imu_topic: "/utlidar/imu"
+            con_frame: false
+            con_frame_num: 1
+            cut_frame: false
+            cut_frame_time_interval: 0.1
+            time_lag_imu_to_lidar: 0.0
+
+        preprocess:
+            lidar_type: 5          # Unitree Unilidar L1 (x,y,z,intensity,ring,time)
+            scan_line: 18
+            timestamp_unit: 0      # seconds
+            blind: 0.45
+
+        mapping:
+            imu_en: true
+            start_in_aggressive_motion: false
+            extrinsic_est_en: false
+            imu_time_inte: 0.004   # ~250 Hz L1 internal IMU
+            satu_acc: 30.0
+            satu_gyro: 35.0
+            acc_norm: 9.81
+            lidar_meas_cov: 0.01
+            acc_cov_output: 500.0
+            gyr_cov_output: 1000.0
+            b_acc_cov: 0.0001
+            b_gyr_cov: 0.0001
+            imu_meas_acc_cov: 0.1
+            imu_meas_omg_cov: 0.1
+            gyr_cov_input: 0.01
+            acc_cov_input: 0.1
+            plane_thr: 0.1
+            match_s: 81.0
+            fov_degree: 180.0
+            det_range: 30.0
+            gravity_align: true
+            gravity: [0.0, 0.0, -9.810]
+            gravity_init: [0.0, 0.0, -9.810]
+            # Official Unitree L1 internal IMU -> LiDAR translation & rotation
+            extrinsic_T: [0.007698, 0.014655, -0.00667]
+            extrinsic_R: [1.0, 0.0, 0.0,
+                          0.0, 1.0, 0.0,
+                          0.0, 0.0, 1.0]
+
+        odometry:
+            publish_odometry_without_downsample: true
+
+        publish:
+            path_en: true
+            scan_publish_en: true
+            scan_bodyframe_pub_en: false
+
+        pcd_save:
+            pcd_save_en: false     # Keep false on Jetson Orin NX to avoid RAM growth!
+            interval: -1
