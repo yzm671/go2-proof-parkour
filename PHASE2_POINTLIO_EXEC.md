@@ -495,16 +495,154 @@ python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
 ```
 
 ### 8.4 第 8 节执行结果回填（填完仅 commit & push `PHASE2_POINTLIO_EXEC.md`）
+
+**原厂模式和释放后均收到 L1 原始点云与 IMU。** 两次 `probe_ros2` 均输出实际测量值，未复现上一轮的段错误。静止测试结束后，`--restore_sport` 首次调用 `SelectMode('mcf')` 返回 0，脚本内核验和独立查询均确认已恢复 `mcf`。
+
+| 测量项 | 8.2 原厂 `mcf` | 8.3 释放后 |
+|---|---:|---:|
+| `/utlidar/cloud` | 15.79 Hz | 15.39 Hz |
+| `/utlidar/imu` | 250.43 Hz | 251.27 Hz |
+| 首帧加速度模长 | 9.80 m/s² | 9.78 m/s² |
+
+**构建与检查。** 基线为 `feat/parkour-nav` 的 `a13d479`。在 WSL 克隆 CycloneDDS `releases/0.10.x`（0.10.5，`abb064e`）和 rmw_cyclonedds `foxy`（0.7.11，`c12abc5`），通过 SCP 同步至 Jetson。两个源码仓共 1,232 个受版本控制的文件通过 SHA-256 校验。机载板完成两阶段编译，18 项依赖检查全部通过，`rmw_cyclonedds_cpp` 指向新工作区。
+
+**12 秒静止验证。** 现场确认 Go2 完全趴地静止后，仅释放一次 `mcf`。Point-LIO 的 IMU 初始化达到 100%，监控节点报告 `go2_radar_extrinsic=True`。启动后共打印 9 条 `[SLAM]` 记录。最后一条的里程计为 199.4 Hz，配准点云为 15.3 Hz。记录中相对初始位置的最大距离为 0.03 m，末次为 0.01 m。静止测试验证了数据流，未验证运动方向或走圈闭环精度。
+
+按命令使用 `timeout 12s`，日志中的 `Terminated` 出现在超时结束处。随后立即恢复原厂控制，未发现残留测试进程。测试期间未启动运动策略，未发布 `rt/lowcmd`。
+
 ```text
 --- 8.2 build_cyclonedds 与 check 输出 ---
-(在此粘贴)
+[CDDS] Building CycloneDDS 0.10.x + rmw_cyclonedds (foxy) overlay in <HOME>/cyclonedds010_ws...
+[CDDS 1/2] Building cyclonedds (clean env, no /opt/ros/foxy sourced)...
+Starting >>> cyclonedds
+[Processing: cyclonedds]
+[Processing: cyclonedds]
+Finished <<< cyclonedds [1min 4s]
+
+Summary: 1 package finished [1min 7s]
+[CDDS 2/2] Building rmw_cyclonedds_cpp against CycloneDDS 0.10.x...
+Starting >>> rmw_cyclonedds_cpp
+Finished <<< rmw_cyclonedds_cpp [22.6s]
+
+Summary: 1 package finished [26.6s]
+[CDDS] SUCCESS! Built CycloneDDS 0.10.x overlay in <HOME>/cyclonedds010_ws
+
+=== [1] Clean Foxy environment check ===
+[ENV] Overlaying CycloneDDS 0.10.x from <HOME>/cyclonedds010_ws
+RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+CYCLONEDDS_URI=file:///tmp/cyclonedds_go2_010.xml
+=== [2] Required ROS 2 Foxy & C++ packages (pcl_ros NOT needed!) ===
+  [OK]   ros2 pkg rclcpp (/opt/ros/foxy)
+  [OK]   ros2 pkg rclpy (/opt/ros/foxy)
+  [OK]   ros2 pkg sensor_msgs (/opt/ros/foxy)
+  [OK]   ros2 pkg nav_msgs (/opt/ros/foxy)
+  [OK]   ros2 pkg geometry_msgs (/opt/ros/foxy)
+  [OK]   ros2 pkg tf2_ros (/opt/ros/foxy)
+  [OK]   ros2 pkg pcl_conversions (/opt/ros/foxy)
+  [OK]   ros2 pkg visualization_msgs (/opt/ros/foxy)
+  [OK]   ros2 pkg rmw_cyclonedds_cpp (<HOME>/cyclonedds010_ws/install/rmw_cyclonedds_cpp)
+  [OK]   header /usr/include/eigen3/Eigen/Core
+  [OK]   header /usr/include/pcl-1.10/pcl/point_cloud.h
+  [OK]   header /usr/include/python3.8/Python.h
+=== [3] System /usr/bin/python3 modules for ros2_nav_node.py ===
+  [OK]   py3 numpy (1.17.4)
+  [OK]   py3 rclpy (ok)
+  [OK]   py3 tf2_ros (ok)
+  [OK]   py3 sensor_msgs (ok)
+  [OK]   py3 nav_msgs (ok)
+  [OK]   py3 geometry_msgs (ok)
 
 --- 8.2 mcf 下 probe_ros2 输出 ---
-(在此粘贴)
+[ENV] Overlaying CycloneDDS 0.10.x from <HOME>/cyclonedds010_ws
+[PROBE_ROS2] iface=eth10 | RMW=rmw_cyclonedds_cpp | URI=file:///tmp/cyclonedds_go2_010.xml
+/lf/lowstate [unitree_go/msg/LowState]
+/lowstate [unitree_go/msg/LowState]
+/uslam/cloud_map [sensor_msgs/msg/PointCloud2]
+/uslam/frontend/cloud_world_ds [sensor_msgs/msg/PointCloud2]
+/uslam/localization/cloud_world [sensor_msgs/msg/PointCloud2]
+/uslam/map_file_pub [sensor_msgs/msg/PointCloud2]
+/uslam/map_file_sub [sensor_msgs/msg/PointCloud2]
+/uslam/navigation/global_path [sensor_msgs/msg/PointCloud2]
+/utlidar/client_command [std_msgs/msg/String]
+/utlidar/cloud [sensor_msgs/msg/PointCloud2]
+/utlidar/cloud_base [sensor_msgs/msg/PointCloud2]
+/utlidar/cloud_deskewed [sensor_msgs/msg/PointCloud2]
+/utlidar/grid_map [sensor_msgs/msg/PointCloud2]
+/utlidar/height_map [sensor_msgs/msg/PointCloud2]
+/utlidar/height_map_array [unitree_go/msg/HeightMap]
+/utlidar/imu [sensor_msgs/msg/Imu]
+/utlidar/lidar_state [unitree_go/msg/LidarState]
+/utlidar/mapping_cmd [std_msgs/msg/String]
+/utlidar/range_info [geometry_msgs/msg/PointStamped]
+/utlidar/range_map [sensor_msgs/msg/PointCloud2]
+/utlidar/robot_odom [nav_msgs/msg/Odometry]
+/utlidar/robot_pose [geometry_msgs/msg/PoseStamped]
+/utlidar/server_log [std_msgs/msg/String]
+/utlidar/switch [std_msgs/msg/String]
+/utlidar/voxel_map [sensor_msgs/msg/PointCloud2]
+/utlidar/voxel_map_compressed [unitree_go/msg/VoxelMapCompressed]
+[RESULT] /utlidar/cloud=15.79 Hz (frame=utlidar_lidar) | /utlidar/imu=250.43 Hz (frame=utlidar_imu, |acc|=9.80, acc=(+0.16,+0.25,+9.80))
 
 --- 8.3 释放 mcf 后 probe_ros2、12 秒 slam_only 静止输出与 --restore_sport 输出 ---
-(在此粘贴)
+Release: (0, None)
+After: (0, {'form': '0', 'name': ''})
+=== PROBE ===
+[ENV] Overlaying CycloneDDS 0.10.x from <HOME>/cyclonedds010_ws
+[PROBE_ROS2] iface=eth10 | RMW=rmw_cyclonedds_cpp | URI=file:///tmp/cyclonedds_go2_010.xml
+/lf/lowstate [unitree_go/msg/LowState]
+/lowstate [unitree_go/msg/LowState]
+/uslam/cloud_map [sensor_msgs/msg/PointCloud2]
+/uslam/frontend/cloud_world_ds [sensor_msgs/msg/PointCloud2]
+/uslam/localization/cloud_world [sensor_msgs/msg/PointCloud2]
+/uslam/map_file_pub [sensor_msgs/msg/PointCloud2]
+/uslam/map_file_sub [sensor_msgs/msg/PointCloud2]
+/uslam/navigation/global_path [sensor_msgs/msg/PointCloud2]
+/utlidar/client_command [std_msgs/msg/String]
+/utlidar/cloud [sensor_msgs/msg/PointCloud2]
+/utlidar/cloud_base [sensor_msgs/msg/PointCloud2]
+/utlidar/cloud_deskewed [sensor_msgs/msg/PointCloud2]
+/utlidar/grid_map [sensor_msgs/msg/PointCloud2]
+/utlidar/height_map [sensor_msgs/msg/PointCloud2]
+/utlidar/height_map_array [unitree_go/msg/HeightMap]
+/utlidar/imu [sensor_msgs/msg/Imu]
+/utlidar/lidar_state [unitree_go/msg/LidarState]
+/utlidar/mapping_cmd [std_msgs/msg/String]
+/utlidar/range_info [geometry_msgs/msg/PointStamped]
+/utlidar/range_map [sensor_msgs/msg/PointCloud2]
+/utlidar/robot_odom [nav_msgs/msg/Odometry]
+/utlidar/robot_pose [geometry_msgs/msg/PoseStamped]
+/utlidar/server_log [std_msgs/msg/String]
+/utlidar/switch [std_msgs/msg/String]
+/utlidar/voxel_map [sensor_msgs/msg/PointCloud2]
+/utlidar/voxel_map_compressed [unitree_go/msg/VoxelMapCompressed]
+[RESULT] /utlidar/cloud=15.39 Hz (frame=utlidar_lidar) | /utlidar/imu=251.27 Hz (frame=utlidar_imu, |acc|=9.78, acc=(+0.23,+0.02,+9.78))
+=== SLAM ===
+[ENV] Overlaying CycloneDDS 0.10.x from <HOME>/cyclonedds010_ws
+[SLAM_ONLY] Launching native Foxy Point-LIO + upright Go2 base monitor (iface=eth10)...
+Multi thread started
+lidar_type: 5
+~~~~<HOME>/pointlio_foxy_ws/src/point_lio/ file opened
+first lidar time1.79804e+09
+[INFO] [1798041421.660566432] [laserMapping]: IMU Initializing: 1.0 %
+[WARN] [1798041421.660788512] [laserMapping]: Reset ImuProcess
+[INFO] [1798041421.725618272] [laserMapping]: IMU Initializing: 16.0 %
+[INFO] [1798041421.790557280] [laserMapping]: IMU Initializing: 48.0 %
+[INFO] [1798041421.855303200] [laserMapping]: IMU Initializing: 97.0 %
+[INFO] [1798041421.855414816] [laserMapping]: IMU Initializing: 100.0 %
+[INFO] [1798041423.546740704] [proof_parkour_nav]: PROOF ParkourNavNode ready (profile=conservative, slam_only=True, go2_radar_extrinsic=True, odom=/aft_mapped_to_init, cloud=/cloud_registered)
+[INFO] [1798041423.602005344] [proof_parkour_nav]: [SLAM] odom=69.1Hz cloud= 9.9Hz | base=(+0.20,+0.05,-0.16)m yaw=-175.9deg | dist_origin=0.01m | z_map=[-0.50,0.32]m
+[INFO] [1798041424.598731584] [proof_parkour_nav]: [SLAM] odom=195.7Hz cloud=14.6Hz | base=(+0.19,+0.04,-0.15)m yaw=-175.1deg | dist_origin=0.01m | z_map=[-0.50,0.47]m
+[INFO] [1798041425.598830720] [proof_parkour_nav]: [SLAM] odom=185.4Hz cloud=15.2Hz | base=(+0.22,+0.05,-0.15)m yaw=-174.3deg | dist_origin=0.03m | z_map=[-0.50,0.47]m
+[INFO] [1798041426.598435264] [proof_parkour_nav]: [SLAM] odom=198.8Hz cloud=15.2Hz | base=(+0.21,+0.05,-0.15)m yaw=-174.6deg | dist_origin=0.01m | z_map=[-0.50,0.47]m
+[INFO] [1798041427.598858016] [proof_parkour_nav]: [SLAM] odom=186.4Hz cloud=15.1Hz | base=(+0.19,+0.05,-0.15)m yaw=-174.5deg | dist_origin=0.01m | z_map=[-0.50,0.47]m
+[INFO] [1798041428.599084256] [proof_parkour_nav]: [SLAM] odom=194.8Hz cloud=15.3Hz | base=(+0.21,+0.05,-0.15)m yaw=-174.6deg | dist_origin=0.01m | z_map=[-0.50,0.47]m
+[INFO] [1798041429.598621088] [proof_parkour_nav]: [SLAM] odom=198.7Hz cloud=15.2Hz | base=(+0.21,+0.05,-0.15)m yaw=-174.7deg | dist_origin=0.01m | z_map=[-0.50,0.47]m
+[INFO] [1798041430.598674528] [proof_parkour_nav]: [SLAM] odom=194.5Hz cloud=15.4Hz | base=(+0.22,+0.05,-0.15)m yaw=-174.4deg | dist_origin=0.03m | z_map=[-0.50,0.48]m
+[INFO] [1798041431.598611776] [proof_parkour_nav]: [SLAM] odom=199.4Hz cloud=15.3Hz | base=(+0.20,+0.04,-0.15)m yaw=-174.7deg | dist_origin=0.01m | z_map=[-0.50,0.48]m
+Terminated
+=== RESTORE ===
+[MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+[MSC] SelectMode('mcf') -> code=0
+[MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ```
-
-
-
