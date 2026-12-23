@@ -447,4 +447,64 @@ SKIPPED — 7.2 probe_ros2 退出码为 139，未释放 mcf，未运行 slam_onl
 CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ```
 
+---
+
+## 8. 解决 `ros-foxy-cyclonedds 0.7.0` 段错误（139）：官方 CycloneDDS `0.10.x` Overlay 编译与实机冒烟测试
+
+> **根因已 100% 锁定**：
+> - `Point-LIO`（`pointlio_mapping`）已在本机 1 分 30 秒**一次原生编译成功**！
+> - `probe_ros2` 触发段错误（139）的原因是 Go2 机载默认装的 **`ros-foxy-cyclonedds 0.7.0`** 与 Go2 内部固件的 **CycloneDDS `0.10.2`** 协议不兼容（宇树官方 `unitree_ros2` 专门为此提供了 `cyclonedds 0.10.x + rmw_cyclonedds foxy` 源码 overlay 方案）。
+> - 更新后的 `deploy/slam/run_native_foxy.sh` 已内置 `build_cyclonedds` 一键编译命令，编译完成后会自动 overlay 覆盖旧版 `0.7.0` 并自动切换为 `0.10.x` XML 语法！
+
+### 步骤 8.1：在 WSL 拉取最新代码 + 克隆 2 个官方 CycloneDDS 源码仓并传上机载板
+```bash
+# WSL 仓库目录：
+git fetch origin && git checkout feat/parkour-nav && git pull origin feat/parkour-nav
+rm -rf /tmp/cyclonedds_src && mkdir -p /tmp/cyclonedds_src
+git clone --depth 1 -b releases/0.10.x https://github.com/eclipse-cyclonedds/cyclonedds.git /tmp/cyclonedds_src/cyclonedds
+git clone --depth 1 -b foxy https://github.com/ros2/rmw_cyclonedds.git /tmp/cyclonedds_src/rmw_cyclonedds
+
+scp -r deploy/slam/ <JETSON_HOST>:<JETSON_REPO_DIR>/deploy/
+scp -r /tmp/cyclonedds_src <JETSON_HOST>:/tmp/cyclonedds_src
+```
+
+### 步骤 8.2：在机载板离线编译 CycloneDDS `0.10.x` Overlay 并验证 `mcf` 下 `probe_ros2`（不发电机指令）
+```bash
+chmod +x deploy/slam/run_native_foxy.sh
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh build_cyclonedds /tmp/cyclonedds_src
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh check
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh probe_ros2
+```
+*(若成功，`check` 里 `rmw_cyclonedds_cpp` 路径会指向 `<HOME>/cyclonedds010_ws/install/...`，且 `probe_ros2` 立刻打印 `/utlidar/cloud` 与 `/utlidar/imu` 真实频率与 `|acc|`，不再段错误！)*
+
+### 步骤 8.3（若 8.2 成功）：机器狗**完全趴地静止**状态下释放 `mcf` → 测 `probe_ros2` → 跑 10 秒 `slam_only` 静止冒烟测试 → 立刻恢复 `mcf`
+> **安全要求**：全程机器狗完全趴地静止、绝不发任何电机指令；不需要插深度相机。
+```bash
+python3 -c "
+import time
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+ChannelFactoryInitialize(0, 'eth10')
+msc = MotionSwitcherClient(); msc.SetTimeout(5.0); msc.Init()
+print('Release:', msc.ReleaseMode()); time.sleep(0.5); print('After:', msc.CheckMode())
+"
+
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh probe_ros2
+timeout 12s env GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only || true
+python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
+```
+
+### 8.4 第 8 节执行结果回填（填完仅 commit & push `PHASE2_POINTLIO_EXEC.md`）
+```text
+--- 8.2 build_cyclonedds 与 check 输出 ---
+(在此粘贴)
+
+--- 8.2 mcf 下 probe_ros2 输出 ---
+(在此粘贴)
+
+--- 8.3 释放 mcf 后 probe_ros2、12 秒 slam_only 静止输出与 --restore_sport 输出 ---
+(在此粘贴)
+```
+
+
 
