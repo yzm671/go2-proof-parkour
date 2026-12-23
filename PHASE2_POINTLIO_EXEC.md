@@ -296,3 +296,66 @@ SKIPPED — 6.2 probe_ros2 失败，未释放 mcf，无需执行 --restore_sport
 CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ```
 
+---
+
+## 7. 原生 Foxy 两个精确修复后的复测与编译（预计 2 分钟全通！）
+
+> **好消息**：上一轮 6.2 检查确认，机载 Orin NX **实际上已经齐备所有真正需要的依赖**（`rclcpp`、`rclpy`、`pcl_conversions`、`tf2_ros`、`rmw_cyclonedds_cpp`、`Eigen3`、`PCL 1.10`、`Python 3.8` 全 `[OK]`）！仅有的两个报错都已精确修复：
+> 1. **CycloneDDS Foxy 语法**：新增 `deploy/slam/cyclonedds_go2_foxy.xml.tmpl`（使用 Foxy 原生 `<NetworkInterfaceAddress>` 语法，替代 Humble 的 `<Interfaces>`）；
+> 2. **零缺包编译**：核查确认 `dfloreaa/point_lio_ros2` 源码根本未 `#include <pcl_ros/...>`，更新后的 `run_native_foxy.sh build` 自动移除未使用的 `pcl_ros` 并直接链接机载已装的系统 `PCL 1.10`！
+
+### 步骤 7.1：WSL 拉取最新 `feat/parkour-nav` 并把更新后的 `deploy/slam/` 同步至机载板
+```bash
+# WSL 仓库目录：
+git fetch origin && git checkout feat/parkour-nav && git pull origin feat/parkour-nav
+scp -r deploy/slam/ <JETSON_HOST>:<JETSON_REPO_DIR>/deploy/
+```
+*(机载 `/tmp/point_lio_ros2` 若仍在可直接使用；若已清理则一并重新 `scp` 上去。)*
+
+### 步骤 7.2：在机载板依次执行依赖检查、原厂 `mcf` 下 `probe_ros2` 与原生编译 `build`
+```bash
+chmod +x deploy/slam/run_native_foxy.sh
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh check
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh probe_ros2
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh build /tmp/point_lio_ros2
+```
+
+### 步骤 7.3（若 7.2 均成功）：狗趴地静止释放 `mcf` -> 只读 `probe_ros2` -> 静置 10 秒 `slam_only` 冒烟测试 -> 立即恢复 `mcf`
+> **安全要求**：全程机器狗**完全趴地静止**，绝不发任何 `rt/lowcmd`！
+```bash
+# 1. 释放 mcf（狗完全趴地静止）
+python3 -c "
+import time
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+ChannelFactoryInitialize(0, 'eth10')
+msc = MotionSwitcherClient(); msc.SetTimeout(5.0); msc.Init()
+print('Release:', msc.ReleaseMode()); time.sleep(0.5); print('After:', msc.CheckMode())
+"
+
+# 2. 释放后只读探测 /utlidar/cloud 与 /utlidar/imu（核心看 |acc| 和频率！）
+GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh probe_ros2
+
+# 3. 静止冒烟测试 Point-LIO + ros2_nav_node.py（运行 10 秒后自动结束，只读不发电机指令！）
+timeout 10s env GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only || true
+
+# 4. 立刻恢复原厂 mcf
+python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
+```
+
+### 7.4 第 7 节执行结果回填（填完仅 commit & push `PHASE2_POINTLIO_EXEC.md`）
+```text
+--- 7.2 check 输出 ---
+(在此粘贴)
+
+--- 7.2 mcf 下 probe_ros2 输出 ---
+(在此粘贴)
+
+--- 7.2 colcon build 结果 ---
+(在此粘贴)
+
+--- 7.3 释放 mcf 后 probe_ros2、10 秒 slam_only 静止输出与 --restore_sport 结果 ---
+(在此粘贴)
+```
+
+

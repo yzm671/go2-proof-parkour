@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Native ROS 2 Foxy build & run helper for Go2 EDU Jetson Orin NX (Ubuntu 20.04, ARM64).
-# Requires ZERO Docker and ZERO internet on the Jetson (source tarball copied from WSL).
+# Requires ZERO Docker and ZERO internet on the Jetson (source copied from WSL).
 #
 # Usage:
-#   bash deploy/slam/run_native_foxy.sh check       # Inspect Foxy deps & CycloneDDS setup (read-only)
-#   bash deploy/slam/run_native_foxy.sh build <src> # Build point_lio_ros2 in ~/pointlio_foxy_ws
+#   bash deploy/slam/run_native_foxy.sh check       # Inspect Foxy deps, system python & CycloneDDS
+#   bash deploy/slam/run_native_foxy.sh build <src> # Patch & build point_lio_ros2 in ~/pointlio_foxy_ws
 #   bash deploy/slam/run_native_foxy.sh probe_ros2  # Read-only /utlidar/cloud & /utlidar/imu Hz check
 #   bash deploy/slam/run_native_foxy.sh slam_only   # Run Point-LIO + upright Go2 base pose monitor
 #   bash deploy/slam/run_native_foxy.sh full_nav [conservative|standard|aggressive]
@@ -23,7 +23,6 @@ shift || true
 _setup_ros2_env() {
   set +u
   source /opt/ros/foxy/setup.bash
-  # Also source Unitree CycloneDDS / ros2 workspace if installed in common locations
   for cand in \
     "$HOME/unitree_ros2/cyclonedds_ws/install/setup.bash" \
     "/opt/unitree_ros2/cyclonedds_ws/install/setup.bash" \
@@ -38,10 +37,11 @@ _setup_ros2_env() {
   fi
   set -u
 
-  sed "s/__GO2_IFACE__/${GO2_IFACE}/g" "${REPO_ROOT}/deploy/slam/cyclonedds_go2.xml.tmpl" > /tmp/cyclonedds_go2.xml
+  # Use CycloneDDS 0.7/0.8 (ROS 2 Foxy) XML syntax (<NetworkInterfaceAddress>, NOT <Interfaces>)
+  sed "s/__GO2_IFACE__/${GO2_IFACE}/g" "${REPO_ROOT}/deploy/slam/cyclonedds_go2_foxy.xml.tmpl" > /tmp/cyclonedds_go2_foxy.xml
   if ros2 pkg list 2>/dev/null | grep -qx "rmw_cyclonedds_cpp"; then
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-    export CYCLONEDDS_URI="file:///tmp/cyclonedds_go2.xml"
+    export CYCLONEDDS_URI="file:///tmp/cyclonedds_go2_foxy.xml"
   else
     echo "[WARN] rmw_cyclonedds_cpp not found in Foxy pkgs; using default RMW (${RMW_IMPLEMENTATION:-default})"
   fi
@@ -54,8 +54,8 @@ case "${MODE}" in
     _setup_ros2_env
     echo "RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-<default>}"
     echo "CYCLONEDDS_URI=${CYCLONEDDS_URI:-<unset>}"
-    echo "=== [2] Required ROS 2 Foxy & C++ packages ==="
-    for pkg in rclcpp rclpy sensor_msgs nav_msgs geometry_msgs tf2_ros pcl_ros pcl_conversions visualization_msgs rmw_cyclonedds_cpp; do
+    echo "=== [2] Required ROS 2 Foxy & C++ packages (pcl_ros NOT needed!) ==="
+    for pkg in rclcpp rclpy sensor_msgs nav_msgs geometry_msgs tf2_ros pcl_conversions visualization_msgs rmw_cyclonedds_cpp; do
       if ros2 pkg prefix "${pkg}" >/dev/null 2>&1; then
         echo "  [OK]   ros2 pkg ${pkg}"
       else
@@ -69,8 +69,15 @@ case "${MODE}" in
         echo "  [MISS] header ${hdr}"
       fi
     done
-    echo "=== [3] Existing unitree_ros2 / cyclonedds installs ==="
-    find /opt "$HOME" -maxdepth 3 \( -iname "*unitree_ros*" -o -iname "*cyclonedds*" -o -iname "*lio*" \) 2>/dev/null | sed "s|$HOME|~|g" | head -n 30 || true
+    echo "=== [3] System /usr/bin/python3 modules for ros2_nav_node.py ==="
+    /usr/bin/python3 -c "
+for mod in ('numpy', 'rclpy', 'tf2_ros', 'sensor_msgs', 'nav_msgs', 'geometry_msgs'):
+    try:
+        m = __import__(mod)
+        print(f'  [OK]   py3 {mod} ({getattr(m, \"__version__\", \"ok\")})')
+    except Exception as e:
+        print(f'  [MISS] py3 {mod}: {e}')
+"
     ;;
 
   build)
@@ -83,27 +90,51 @@ case "${MODE}" in
     mkdir -p "${WS_DIR}/src"
     rm -rf "${WS_DIR}/src/point_lio"
     cp -r "${SRC_DIR}" "${WS_DIR}/src/point_lio"
-    # Patch IMU subscriber QoS to SensorDataQoS() so both RELIABLE and BEST_EFFORT /utlidar/imu work
-    /usr/bin/python3 - "${WS_DIR}/src/point_lio/src/laserMapping.cpp" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-s2 = s.replace(
+
+    # Patch: (1) IMU QoS -> SensorDataQoS() so both RELIABLE & BEST_EFFORT /utlidar/imu connect
+    #        (2) Remove unused pcl_ros dependency and link standard PCL directly (already installed!)
+    /usr/bin/python3 - "${WS_DIR}/src/point_lio" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+
+# 1. laserMapping.cpp: IMU QoS
+lm = root / "src/laserMapping.cpp"
+s = lm.read_text(encoding="utf-8")
+s = s.replace(
     "create_subscription<sensor_msgs::msg::Imu>(imu_topic, 200000, imu_cbk)",
     "create_subscription<sensor_msgs::msg::Imu>(imu_topic, rclcpp::SensorDataQoS(), imu_cbk)",
 )
-# Foxy compat: pcl_conversions.h is already .h; ensure no Humble-only issues
-p.write_text(s2, encoding="utf-8")
-print("[PATCH] Patched IMU QoS -> SensorDataQoS() in laserMapping.cpp")
+lm.write_text(s, encoding="utf-8")
+
+# 2. CMakeLists.txt: replace unused pcl_ros with standard system PCL
+cm = root / "CMakeLists.txt"
+c = cm.read_text(encoding="utf-8")
+c = c.replace("find_package(pcl_ros REQUIRED)", "find_package(PCL REQUIRED)\nadd_definitions(${PCL_DEFINITIONS})")
+c = re.sub(r"^\s*pcl_ros\s*$", "", c, flags=re.MULTILINE)
+c = c.replace("${EIGEN3_INCLUDE_DIR}", "${EIGEN3_INCLUDE_DIR}\n        ${PCL_INCLUDE_DIRS}")
+c = c.replace(
+    "target_link_libraries(pointlio_mapping ${PYTHON_LIBRARIES})",
+    "target_link_libraries(pointlio_mapping ${PYTHON_LIBRARIES} ${PCL_LIBRARIES})",
+)
+cm.write_text(c, encoding="utf-8")
+
+# 3. package.xml: remove unused <depend>pcl_ros</depend>
+px = root / "package.xml"
+p = px.read_text(encoding="utf-8")
+p = p.replace("<depend>pcl_ros</depend>", "<!-- <depend>pcl_ros</depend> (unused; linked against system PCL) -->")
+px.write_text(p, encoding="utf-8")
+print("[PATCH] Patched IMU QoS -> SensorDataQoS() and replaced unused pcl_ros with system PCL!")
 PY
+
     cd "${WS_DIR}"
+    rm -rf build/point_lio install/point_lio
     colcon build --packages-select point_lio --cmake-args -DCMAKE_BUILD_TYPE=Release
-    echo "[BUILD] SUCCESS! Built point_lio in ${WS_DIR}"
+    echo "[BUILD] SUCCESS! Built native Foxy point_lio in ${WS_DIR}"
     ;;
 
   probe_ros2)
     _setup_ros2_env
-    echo "[PROBE_ROS2] iface=${GO2_IFACE} | RMW=${RMW_IMPLEMENTATION:-default}"
+    echo "[PROBE_ROS2] iface=${GO2_IFACE} | RMW=${RMW_IMPLEMENTATION:-default} | URI=${CYCLONEDDS_URI:-unset}"
     ros2 topic list -t 2>&1 | grep -iE "utlidar|lowstate|imu|cloud" || echo "(no matching topics in ros2 topic list)"
     /usr/bin/python3 - <<'PY'
 import time, rclpy
@@ -114,7 +145,7 @@ from sensor_msgs.msg import Imu, PointCloud2
 rclpy.init()
 node = Node("go2_l1_foxy_probe")
 qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
-st = {"cloud": 0, "imu": 0, "c_frame": "", "i_frame": "", "acc_norm": 0.0}
+st = {"cloud": 0, "imu": 0, "c_frame": "", "i_frame": "", "acc_norm": 0.0, "acc": (0.0, 0.0, 0.0)}
 def cb_c(m):
     st["cloud"] += 1
     if not st["c_frame"]:
@@ -124,6 +155,7 @@ def cb_i(m):
     if not st["i_frame"]:
         st["i_frame"] = m.header.frame_id
         a = m.linear_acceleration
+        st["acc"] = (a.x, a.y, a.z)
         st["acc_norm"] = (a.x*a.x + a.y*a.y + a.z*a.z) ** 0.5
 node.create_subscription(PointCloud2, "/utlidar/cloud", cb_c, qos)
 node.create_subscription(Imu, "/utlidar/imu", cb_i, qos)
@@ -131,7 +163,11 @@ t0 = time.monotonic()
 while time.monotonic() - t0 < 5.0:
     rclpy.spin_once(node, timeout_sec=0.05)
 dur = max(time.monotonic() - t0, 1e-3)
-print(f"[RESULT] /utlidar/cloud={st['cloud']/dur:.2f} Hz (frame={st['c_frame']}) | /utlidar/imu={st['imu']/dur:.2f} Hz (frame={st['i_frame']}, |acc|={st['acc_norm']:.2f} m/s^2)")
+print(
+    f"[RESULT] /utlidar/cloud={st['cloud']/dur:.2f} Hz (frame={st['c_frame']}) | "
+    f"/utlidar/imu={st['imu']/dur:.2f} Hz (frame={st['i_frame']}, |acc|={st['acc_norm']:.2f}, "
+    f"acc=({st['acc'][0]:+.2f},{st['acc'][1]:+.2f},{st['acc'][2]:+.2f}))"
+)
 node.destroy_node()
 rclpy.shutdown()
 PY
