@@ -68,6 +68,7 @@ class _GridLayer:
         self.height = np.full((self.n, self.n), np.nan, dtype=np.float32)
         self.min_z = np.full((self.n, self.n), np.nan, dtype=np.float32)
         self.hits = np.zeros((self.n, self.n), dtype=np.int32)
+        self.real_hits = np.zeros((self.n, self.n), dtype=np.int32)
         self.overhang_hits = np.zeros((self.n, self.n), dtype=np.int32)
 
     def reset(self, center: tuple[float, float] = (0.0, 0.0)) -> None:
@@ -76,6 +77,7 @@ class _GridLayer:
         self.height.fill(np.nan)
         self.min_z.fill(np.nan)
         self.hits.fill(0)
+        self.real_hits.fill(0)
         self.overhang_hits.fill(0)
 
     def recenter_if_needed(self, robot_x: float, robot_y: float) -> None:
@@ -91,6 +93,7 @@ class _GridLayer:
         new_h = np.full((self.n, self.n), np.nan, dtype=np.float32)
         new_min = np.full((self.n, self.n), np.nan, dtype=np.float32)
         new_hits = np.zeros((self.n, self.n), dtype=np.int32)
+        new_real = np.zeros((self.n, self.n), dtype=np.int32)
         new_ov = np.zeros((self.n, self.n), dtype=np.int32)
 
         if abs(dx) < self.n and abs(dy) < self.n:
@@ -107,11 +110,13 @@ class _GridLayer:
             new_h[dst_x0:dst_x1, dst_y0:dst_y1] = self.height[src_x0:src_x1, src_y0:src_y1]
             new_min[dst_x0:dst_x1, dst_y0:dst_y1] = self.min_z[src_x0:src_x1, src_y0:src_y1]
             new_hits[dst_x0:dst_x1, dst_y0:dst_y1] = self.hits[src_x0:src_x1, src_y0:src_y1]
+            new_real[dst_x0:dst_x1, dst_y0:dst_y1] = self.real_hits[src_x0:src_x1, src_y0:src_y1]
             new_ov[dst_x0:dst_x1, dst_y0:dst_y1] = self.overhang_hits[src_x0:src_x1, src_y0:src_y1]
 
         self.height = new_h
         self.min_z = new_min
         self.hits = new_hits
+        self.real_hits = new_real
         self.overhang_hits = new_ov
         self.origin_x += dx * self.resolution
         self.origin_y += dy * self.resolution
@@ -155,20 +160,24 @@ class _GridLayer:
         is_hollow_overhang = ((z_hi - z_lo) > 0.22) & ((z_hi - z_floor_est) > (0.34 + overhang_lo_rel)) & ((z_hi - z_floor_est) < (0.34 + overhang_hi_rel))
 
         prev_h = self.height[tx, ty]
-        prev_hits = self.hits[tx, ty]
-        first = prev_hits == 0
+        prev_real = self.real_hits[tx, ty]
+        first = (prev_real == 0) | (~np.isfinite(prev_h))
 
         # Use max z of current scan for solid surfaces so box tops stay crisp and never underestimate height
         obs_z = np.where(is_hollow_overhang, z_lo, z_hi)
+        # Avoid NaN comparison RuntimeWarning on first-observation cells
+        safe_prev = np.where(first, obs_z, prev_h)
         # Fast upward step tracking, smooth noise rejection on flat surfaces
         blended = np.where(
             first,
             obs_z,
-            np.where(obs_z > prev_h + 0.04, 0.75 * obs_z + 0.25 * prev_h, self.ema_alpha * obs_z + (1.0 - self.ema_alpha) * prev_h),
+            np.where(obs_z > safe_prev + 0.04, 0.75 * obs_z + 0.25 * safe_prev, self.ema_alpha * obs_z + (1.0 - self.ema_alpha) * safe_prev),
         )
         self.height[tx, ty] = blended.astype(np.float32)
-        self.min_z[tx, ty] = np.where(first, z_lo, np.minimum(self.min_z[tx, ty], z_lo)).astype(np.float32)
-        self.hits[tx, ty] = np.minimum(prev_hits + 1, 1000)
+        self.min_z[tx, ty] = np.where(first, z_lo, np.minimum(np.where(first, z_lo, self.min_z[tx, ty]), z_lo)).astype(np.float32)
+        new_real_cnt = np.minimum(prev_real + 1, 1000)
+        self.real_hits[tx, ty] = new_real_cnt
+        self.hits[tx, ty] = new_real_cnt
 
         if np.any(is_hollow_overhang):
             ox = tx[is_hollow_overhang]
@@ -176,7 +185,11 @@ class _GridLayer:
             self.overhang_hits[ox, oy] = np.minimum(self.overhang_hits[ox, oy] + 1, 100)
 
     def seed_robot_footprint(self, robot_x: float, robot_y: float, floor_z: float, radius_m: float = 0.32) -> None:
-        """Keep floor immediately under the robot known (LiDAR has a blind cone right underneath)."""
+        """Keep floor immediately under the robot known (LiDAR has a blind cone right underneath).
+
+        Updates cells with zero real LiDAR hits so standing up from lying down refreshes
+        the seeded footprint automatically without overwriting any real LiDAR measurement.
+        """
         r_cells = max(1, int(math.ceil(radius_m / self.resolution)))
         cx = int(math.floor((robot_x - self.origin_x) / self.resolution))
         cy = int(math.floor((robot_y - self.origin_y) / self.resolution))
@@ -184,12 +197,13 @@ class _GridLayer:
         y0, y1 = max(0, cy - r_cells), min(self.n, cy + r_cells + 1)
         if x0 >= x1 or y0 >= y1:
             return
-        sub_hits = self.hits[x0:x1, y0:y1]
-        empty = sub_hits == 0
-        if np.any(empty):
+        sub_real = self.real_hits[x0:x1, y0:y1]
+        no_real = sub_real == 0
+        if np.any(no_real):
             sub_h = self.height[x0:x1, y0:y1]
-            sub_h[empty] = float(floor_z)
-            sub_hits[empty] = 1
+            sub_hits = self.hits[x0:x1, y0:y1]
+            sub_h[no_real] = float(floor_z)
+            sub_hits[no_real] = np.maximum(sub_hits[no_real], 1)
             self.height[x0:x1, y0:y1] = sub_h
             self.hits[x0:x1, y0:y1] = sub_hits
 

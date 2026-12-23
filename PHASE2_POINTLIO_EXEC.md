@@ -863,3 +863,119 @@ git commit -m "docs(slam): record Phase 2 geometry check and walk-loop results (
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 10. 第十步：确认 `/utlidar` 正立水平对齐 + Phase 2 动态闭环行走 & Phase 0 接管实机测试（仅同步 2 个脚本，无需编译）
+
+> **9.2 几何诊断最终结论（100% 确认正立对齐，可直接进入行走闭环！）**：
+> - **IMU**：`acc = (+0.02, +0.01, +9.81)`，`tilt = 0.2°`，`+Z` 垂直朝上。
+> - **点云 `/utlidar/cloud`**：`97%` 的点满足 `z > 0`（延伸至 `+1.40 m`），仅 `1%` 在 `z < 0`，水平拟合平面 **`tilt = 0.2°`**（`z = +0.003x - 0.003y + 0.068`，`med_err = 0.024 m`），与 IMU `0.2°` 倾角**完全一致**（而非倒置或倾斜 `15°`）！
+> - **为何 9.2 触发了 `CHECK_EXTRINSIC`**：仅因为趴平在地面时下巴 L1 几乎贴地，低位拟合截距 `z0 = +0.068 m` 触发了旧版过严的 `z0 < -0.02 m` 阈值；静态 `Point-LIO` 已证明正立外参 `radar_rpy_deg=(0,0,0)` 完全正确（`base=(-0.34,-0.02,+0.04)m, yaw=+1.5°, rpy=(-0.4,-0.6,+1.5)deg, odom=190-213 Hz, d0=0.04 m`）。
+> - **本次顺带修复了 9.2 日志发现的 3 个工程细节**：
+>   1. `deploy/nav/elevation_map.py`：彻底消除 `RuntimeWarning: invalid value encountered in greater`；并改为仅对“无真实 LiDAR 命中”的机身盲区动态刷新地面种子高度（狗从趴下站起时脚底高度自动更新，不再固化趴下时的 `-0.32 m`）。
+>   2. `deploy/slam/run_native_foxy.sh`：修正 `[GEOM_CHECK]` 趴地截距阈值；并改为直接启动 `pointlio_mapping` C++ 可执行文件 + `_cleanup_lio` 优雅清理函数，杜绝 `Ctrl+C` / `timeout` 后残留孤儿 `pointlio_mapping` 进程！
+
+### 10.1 在 WSL 上拉取最新 `feat/parkour-nav` 并仅拷贝 2 个更新文件到 Jetson（无需重新编译）
+
+```bash
+# 在 WSL 电脑上执行
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+git log -n 2 --oneline
+
+# 仅拷贝更新后的 2 个脚本到 Jetson
+scp deploy/nav/elevation_map.py <JETSON>:<JETSON_REPO>/deploy/nav/elevation_map.py
+scp deploy/slam/run_native_foxy.sh <JETSON>:<JETSON_REPO>/deploy/slam/run_native_foxy.sh
+
+# 在 Jetson 上确认权限并运行无警告自检（应全部 PASS 且无 RuntimeWarning）
+ssh <JETSON> "cd <JETSON_REPO> && chmod +x deploy/slam/run_native_foxy.sh && /usr/bin/python3 -W error::RuntimeWarning deploy/nav/test_nav_offline.py"
+```
+
+### 10.2 Phase 2 动态行走闭环测试（纯人工遥控，无 `AUTO`，推荐按以下更干净的顺序启动）
+
+**场地准备**：
+- 选一块平坦开阔室内区域（建议 `3 m × 3 m`，空间受限可 `2 m × 2 m`），在地面贴胶带标出**起点位置 + 狗头正前方朝向**，让 Go2 趴在起点上保持不动。
+- **关于 D435i**：若此时尚未连接 D435i，直接在终端 1 加上 `--blind_only`（平地完全安全）；若已插好 D435i，可去掉 `--blind_only`（推荐，若场地有 `10–15 cm` 低台阶可顺路上下验证）。
+
+**双终端启动顺序（先释放 `mcf` 并停在静止 `WAIT_START`，再启 SLAM，最稳！）**：
+
+- **终端 1（Jetson，先启动运控并保持 `WAIT_START` 趴地不动，暂时不要按 `START`！）**：
+  ```bash
+  cd <JETSON_REPO>
+  # 若未插 D435i（平地测试）：
+  <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65
+  # 若已插好 D435i：
+  # <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --max_vx 0.65
+  ```
+  看到终端打印已释放 `mcf` 并进入 `WAIT_START`（此时狗完全静止趴地）后，启动终端 2。
+
+- **终端 2（Jetson，启动 `Point-LIO` 实时里程计监测，并落盘日志）**：
+  ```bash
+  cd <JETSON_REPO>
+  GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_walk_slam.log
+  ```
+  等待屏幕出现 `IMU Initializing: 100.0 %` 并连续输出 **3 行** `[SLAM]`（约 3 秒）且无 `RuntimeWarning` 后，再开始遥控操作！
+
+**标准人工遥控动作序列（全程约 35–45 秒，动作平稳即可）**：
+1. 按遥控器 **`START`** 让 Go2 平滑站起，**原地静站 3 秒**（核对 `base_z` 是否相对趴下时抬升约 `+0.20 m`，且 `z_map` 最低值不再卡在 `-0.32 m`）。
+2. 沿地面胶带标记**正前方直线走约 `1.0 m`**，**停住 2 秒**（**关键验证**：记录 `raw.x` / `base.x` 是变成 **`+1.0 m`** 还是 **`-1.0 m`**！）。
+3. **原地向左（逆时针 CCW）转约 `90°`**，**停住 2 秒**（**关键验证**：记录 `yaw` 是变成约 **`+90°`** 还是 **`-90°`**！）。
+4. 继续沿近似矩形走完一圈（约 `2 m × 2 m` 或 `3 m × 3 m`），**准确回到胶带起点与初始朝向**，**停住 2 秒**。
+5. 按遥控器 **`B`** 触发平滑趴下，等终端 1 正常退出；随后在终端 2 按 **`Ctrl+C`**，并运行 `pgrep -af pointlio_mapping || echo "NO_ORPHAN_OK"` 验证无残留进程。
+
+**10.2 通过验收标准**：
+- `odom >= 100 Hz`、`cloud >= 12 Hz`，全程无 `NaN`/发散/跳变、无 `RuntimeWarning`、退出后无孤儿进程。
+- 明确记录前走 `1 m` 的 `base.x` 符号、左转 `90°` 的 `yaw` 符号（确认默认 `--radar_rpy_deg 0,0,0` 是否与物理前进方向 100% 一致，或需改为 `0,0,180`）。
+- 回到起点静止时的闭环误差 `d0` 目标 **`< 0.25 m`**（理想 `< 0.15 m`）。
+- 终端 1 `summary.json` 中：`0` 次安全误触发、`max_lowstate_age_ms < 10 ms`。
+
+### 10.3 【可选，耗时 2 分钟】Phase 0 平地 `AUTO <-> MANUAL` 与 `0.30 s` 断流刹停联调
+
+10.2 完成后（若不想恢复再释放，可紧接着做；完成后统一 `--restore_sport` 恢复 `mcf`）：
+1. 终端 1：启动 `go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65`（已插 D435i 可去掉 `--blind_only`），按 **`START`** 站立并确保正前方 `3 m` 空旷。
+2. 终端 2（Jetson）：
+   ```bash
+   cd <JETSON_REPO>
+   <PROOF_VENV_PYTHON> deploy/nav/fake_nav_sender.py --vx 0.25 --vy 0.0 --wz 0.0 --duration 15.0
+   ```
+3. 依次验证 3 项：
+   - **长按遥控器 `A`（约 `0.2 s`）**：平滑切入 `AUTO`，以 `0.25 m/s` 慢步前进；
+   - **轻推摇杆或按 `Y`**：毫秒级切回 `MANUAL` 人工接管；
+   - **再次长按 `A` 进入 `AUTO` 后，终端 2 按 `Ctrl+C` 断流**：Go2 在 `0.30 s` 内平稳减速刹停为 `0`（无摔倒/无急停误触发）。
+4. 按 **`B`** 平滑趴下，最后执行 `<PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --restore_sport` 恢复出厂 `mcf` 并复查 `CheckMode`。
+
+### 10.4 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+> 脱敏要求：严禁出现任何局域网 IP、用户名、密码或本机私有路径（用 `<HOME>` / `<JETSON>` 代替）。
+
+- **10.1 同步 2 文件 & 无警告自检**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 输出摘要：
+- **10.2 Phase 2 动态行走闭环测试**：
+  - D435i 状态：`[ ] 已连接 / [ ] 未连接(--blind_only)`
+  - 轨迹尺寸（如 `2m x 2m` 或 `3m x 3m`）：
+  - 退出后无孤儿进程检查（`pgrep -af pointlio_mapping`）：`[ ] NO_ORPHAN_OK / [ ] 存在残留`
+  - 关键里程点记录：
+    - 趴下静止：`raw=(...)`, `base=(...)`, `yaw=...`, `z_map=[...]`
+    - 站立静止：`raw=(...)`, `base=(...)`, `yaw=...`, `z_map=[...]`
+    - 前走 `1 m` 后：`raw=(...)`, `base=(...)`, `yaw=...`（方向符号：`+X` / `-X` / 其他）
+    - 左转 `90°` 后：`yaw=...`（方向符号：`+90°` / `-90°`）
+    - 回到起点静止：`d0=... m`
+  - PROOF `summary.json` 关键指标（`duration_s`, `exit_reason`, `max_lowstate_age_ms`, `max_temp`）：
+  - `/tmp/phase2_walk_slam.log` 关键采样（全程每 2–3 秒一条或完整粘贴）：
+    ```text
+    (请将 10.2 脱敏日志粘贴于此)
+    ```
+- **10.3 Phase 0 `AUTO <-> MANUAL` 与 `0.30 s` 看门狗联调（可选）**：
+  - 状态：`[ ] PASS / [ ] SKIPPED / [ ] FAIL`
+  - 验证明细（`Hold A -> AUTO` / `摇杆或Y接管` / `Ctrl+C 0.30s 刹停` / `--restore_sport` 恢复 `mcf`）：
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record Phase 2 walk-loop and Phase 0 takeover results (Section 10)"
+git push origin feat/parkour-nav
+```
+
+

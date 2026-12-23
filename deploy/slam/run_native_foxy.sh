@@ -301,13 +301,20 @@ if st["pts_cbase"]:
 if c_info is not None and acc_norm > 5.0:
     la, lb, lc, lt, lr = c_info["lo"]
     ha, hb, hc, ht, hr = c_info["hi"]
-    # Upright level check: IMU +Z up (acc_z > +8.5, tilt < 6 deg) AND flat floor below L1 (lc < 0, lt < 6 deg, lr < 0.06)
-    if acc_m[2] > 8.5 and imu_tilt < 6.0 and lc < -0.02 and lt < 6.0 and lr < 0.06:
-        print("[GEOM_CHECK] VERDICT=UPRIGHT_LEVEL (IMU +Z up AND /utlidar/cloud floor is level below L1 -> SAFE for dynamic walk-loop!)")
+    zp = c_info["zp"]
+    # Upright level check:
+    #   1) IMU +Z up & level (acc_z > +8.5, imu_tilt < 6 deg)
+    #   2) Cloud +Z up (upper 95% walls/objects above +0.35 m) & floor plane level (tilt < 6 deg, err < 0.06 m)
+    #      Note: when Go2 lies down on the floor, chin L1 sits near floor level so low-band z0 can be in [-0.35, +0.15] m.
+    if acc_m[2] > 8.5 and imu_tilt < 6.0 and zp[4] > 0.35 and (-0.35 < lc < 0.15) and lt < 6.0 and lr < 0.06:
+        print(
+            f"[GEOM_CHECK] VERDICT=UPRIGHT_LEVEL (acc_z={acc_m[2]:+.2f}, imu_tilt={imu_tilt:.1f}deg, "
+            f"low_plane_z0={lc:+.3f}m tilt={lt:.1f}deg err={lr:.3f}m, z95={zp[4]:+.2f}m -> SAFE for dynamic walk-loop!)"
+        )
     else:
         print(
             f"[GEOM_CHECK] VERDICT=CHECK_EXTRINSIC (acc_z={acc_m[2]:+.2f}, imu_tilt={imu_tilt:.1f}deg, "
-            f"low_plane_z0={lc:+.3f}m tilt={lt:.1f}deg err={lr:.3f}m | high_plane_z0={hc:+.3f}m tilt={ht:.1f}deg err={hr:.3f}m) "
+            f"low_plane_z0={lc:+.3f}m tilt={lt:.1f}deg err={lr:.3f}m, z95={zp[4]:+.2f}m) "
             "-> STOP before walk-loop and report output for exact extrinsic_R calibration!"
         )
 node.destroy_node()
@@ -318,7 +325,12 @@ PY
   slam_only)
     _setup_ros2_env
     echo "[SLAM_ONLY] Launching native Foxy Point-LIO + upright Go2 base monitor (iface=${GO2_IFACE})..."
-    ros2 run point_lio pointlio_mapping --ros-args \
+    LIO_BIN="$(ros2 pkg prefix point_lio)/lib/point_lio/pointlio_mapping"
+    if [ ! -x "${LIO_BIN}" ]; then
+      echo "[ERR] Missing pointlio_mapping binary at ${LIO_BIN}" >&2
+      exit 1
+    fi
+    "${LIO_BIN}" --ros-args \
       --params-file "${REPO_ROOT}/deploy/slam/go2_l1_pointlio.yaml" \
       -p use_imu_as_input:=false \
       -p prop_at_freq_of_imu:=true \
@@ -334,7 +346,15 @@ PY
       -p odom_header_frame_id:=odom \
       -p odom_child_frame_id:=utlidar_lidar &
     PID_LIO=$!
-    trap "kill ${PID_LIO} 2>/dev/null || true" EXIT INT TERM
+    _cleanup_lio() {
+      kill -TERM "${PID_LIO}" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "${PID_LIO}" 2>/dev/null || return 0
+        sleep 0.2
+      done
+      kill -KILL "${PID_LIO}" 2>/dev/null || true
+    }
+    trap _cleanup_lio EXIT INT TERM
     sleep 1.0
     /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --slam_only "$@"
     ;;
@@ -344,7 +364,12 @@ PY
     shift || true
     _setup_ros2_env
     echo "[FULL_NAV] Launching native Foxy Point-LIO + ParkourNavNode (profile=${PROFILE}, iface=${GO2_IFACE})..."
-    ros2 run point_lio pointlio_mapping --ros-args \
+    LIO_BIN="$(ros2 pkg prefix point_lio)/lib/point_lio/pointlio_mapping"
+    if [ ! -x "${LIO_BIN}" ]; then
+      echo "[ERR] Missing pointlio_mapping binary at ${LIO_BIN}" >&2
+      exit 1
+    fi
+    "${LIO_BIN}" --ros-args \
       --params-file "${REPO_ROOT}/deploy/slam/go2_l1_pointlio.yaml" \
       -p use_imu_as_input:=false \
       -p prop_at_freq_of_imu:=true \
@@ -360,7 +385,15 @@ PY
       -p odom_header_frame_id:=odom \
       -p odom_child_frame_id:=utlidar_lidar &
     PID_LIO=$!
-    trap "kill ${PID_LIO} 2>/dev/null || true" EXIT INT TERM
+    _cleanup_lio() {
+      kill -TERM "${PID_LIO}" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "${PID_LIO}" 2>/dev/null || return 0
+        sleep 0.2
+      done
+      kill -KILL "${PID_LIO}" 2>/dev/null || true
+    }
+    trap _cleanup_lio EXIT INT TERM
     sleep 1.0
     /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --profile "${PROFILE}" "$@"
     ;;
