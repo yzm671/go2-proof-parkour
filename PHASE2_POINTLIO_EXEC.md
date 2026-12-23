@@ -178,17 +178,121 @@ python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
 ```
 
 ### 6.5 原生 Foxy 方案执行结果回填（填完仅 commit & push `PHASE2_POINTLIO_EXEC.md`）
+
+**本轮未释放 `mcf`。** 6.2 的探针未能创建 ROS 2 节点，6.3 在 CMake 配置阶段失败。6.4 的执行条件未满足。机载板在 6.2 前后及 6.3 后均报告 `mcf`，全程未发送电机指令。
+
+使用 `feat/parkour-nav` 的 `3b498c1` 与上游 `dfloreaa/point_lio_ros2` 的 `a8e2d0d`。完整克隆遇到 TLS 中断后，使用同一上游提交的稀疏检出，省略 `image/` 下 6 个展示文件。通过 SCP 同步的 66 个上游文件和 27 个 `deploy/` 文件在机载执行前后均通过 SHA-256 校验。构建脚本仅对编译工作区的源码副本执行了自带的 IMU QoS 调整。
+
+- **6.2 检查**退出码为 0，报告缺少 `pcl_ros`。
+- **6.2 原厂模式探针**退出码为 1。CycloneDDS 拒绝 `General/Interfaces` 配置，未测到点云频率、IMU 频率或 `|acc|`。无法据此判断话题是否出流。
+- **6.3 离线编译**退出码为 1。CMake 找不到 `pcl_ros` 的包配置文件。
+
 ```text
 --- 6.2 check 输出 ---
-(在此粘贴)
+=== [1] Clean Foxy environment check ===
+RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+CYCLONEDDS_URI=file:///tmp/cyclonedds_go2.xml
+=== [2] Required ROS 2 Foxy & C++ packages ===
+  [OK]   ros2 pkg rclcpp
+  [OK]   ros2 pkg rclpy
+  [OK]   ros2 pkg sensor_msgs
+  [OK]   ros2 pkg nav_msgs
+  [OK]   ros2 pkg geometry_msgs
+  [OK]   ros2 pkg tf2_ros
+  [MISS] ros2 pkg pcl_ros
+  [OK]   ros2 pkg pcl_conversions
+  [OK]   ros2 pkg visualization_msgs
+  [OK]   ros2 pkg rmw_cyclonedds_cpp
+  [OK]   header /usr/include/eigen3/Eigen/Core
+  [OK]   header /usr/include/pcl-1.10/pcl/point_cloud.h
+  [OK]   header /usr/include/python3.8/Python.h
+=== [3] Existing unitree_ros2 / cyclonedds installs ===
+~/unitree_sdk2/licenses/eclipse-cyclonedds
+~/go2-proof-parkour-2cd4578/.wheels/cyclonedds-0.10.2.tar.gz
+~/.ros/log/lio_sam_ros2_imageProjection_13349_1699348410466.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_21823_1699348525845.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_13020_1699348294232.log
+~/.ros/log/lio_sam_ros2_imageProjection_10382_1699347975811.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10848_1699348198125.log
+~/.ros/log/lio_sam_ros2_featureExtraction_4427_1699347679380.log
+~/.ros/log/lio_sam_ros2_imageProjection_10153_1699347969849.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_13343_1699348410451.log
+~/.ros/log/lio_sam_ros2_featureExtraction_13351_1699348410541.log
+~/.ros/log/lio_sam_ros2_mapOptmization_16758_1699348433072.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_13016_1699348294213.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10155_1699347969986.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_4423_1699347679333.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10830_1699348198048.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_16728_1699348432612.log
+~/.ros/log/lio_sam_ros2_imageProjection_4425_1699347679215.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_10824_1699348197886.log
+~/.ros/log/lio_sam_ros2_IniPoseFromText_13325_1699348408393.log
+~/.ros/log/lio_sam_ros2_mapOptmization_10410_1699347976023.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_4419_1699347679217.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10151_1699347969957.log
+~/.ros/log/lio_sam_ros2_imuPreintegration_10826_1699348197888.log
+~/.ros/log/lio_sam_ros2_featureExtraction_13024_1699348294364.log
+~/.ros/log/lio_sam_ros2_dogOdomForMapping_13018_1699348294200.log
+~/.ros/log/lio_sam_ros2_mapOptmization_21865_1699348526089.log
+~/.ros/log/lio_sam_ros2_mapOptmization_13026_1699348294515.log
+~/.ros/log/lio_sam_ros2_lidar_checkout_10376_1699347975770.log
+~/.ros/log/lio_sam_ros2_featureExtraction_10407_1699347975971.log
 
 --- 6.2 mcf 下 probe_ros2 输出 ---
-(在此粘贴)
+[PROBE_ROS2] iface=eth10 | RMW=rmw_cyclonedds_cpp
+(no matching topics in ros2 topic list)
+1798039046.062521 [0]    python3: config: //CycloneDDS/Domain/General: Interfaces: unknown element (file:///tmp/cyclonedds_go2.xml line 5)
+[ERROR] [1798039046.072230624] [rmw_cyclonedds_cpp]: rmw_create_node: failed to create domain, error Error
+
+>>> [rcutils|error_handling.c:108] rcutils_set_error_state()
+This error state is being overwritten:
+
+  'error not set, at /tmp/binarydeb/ros-foxy-rcl-1.1.14/src/rcl/node.c:276'
+
+with this new error message:
+
+  'rcl node's rmw handle is invalid, at /tmp/binarydeb/ros-foxy-rcl-1.1.14/src/rcl/node.c:428'
+
+rcutils_reset_error() should be called after error handling to avoid this.
+<<<
+[ERROR] [1798039046.073331168] [rcl]: Failed to fini publisher for node: 1
+Traceback (most recent call last):
+  File "<stdin>", line 7, in <module>
+  File "/opt/ros/foxy/lib/python3.8/site-packages/rclpy/node.py", line 165, in __init__
+    self.__handle = Handle(_rclpy.rclpy_create_node(
+_rclpy.RCLError: Unknown error creating node: rcl node's rmw handle is invalid, at /tmp/binarydeb/ros-foxy-rcl-1.1.14/src/rcl/node.c:428
 
 --- 6.3 colcon build 结果（成功/报错） ---
-(在此粘贴)
+[PATCH] Patched IMU QoS -> SensorDataQoS() in laserMapping.cpp
+Starting >>> point_lio
+--- stderr: point_lio
+CMake Error at CMakeLists.txt:45 (find_package):
+  By not providing "Findpcl_ros.cmake" in CMAKE_MODULE_PATH this project has
+  asked CMake to find a package configuration file provided by "pcl_ros", but
+  CMake did not find one.
+
+  Could not find a package configuration file provided by "pcl_ros" with any
+  of the following names:
+
+    pcl_rosConfig.cmake
+    pcl_ros-config.cmake
+
+  Add the installation prefix of "pcl_ros" to CMAKE_PREFIX_PATH or set
+  "pcl_ros_DIR" to a directory containing one of the above files.  If
+  "pcl_ros" provides a separate development package or SDK, be sure it has
+  been installed.
+
+
+---
+Failed   <<< point_lio [3.36s, exited with code 1]
+
+Summary: 0 packages finished [7.33s]
+  1 package failed: point_lio
+  1 package had stderr output: point_lio
 
 --- 6.4 释放 mcf 后 probe_ros2 与 --restore_sport 输出 ---
-(在此粘贴)
+SKIPPED — 6.2 probe_ros2 失败，未释放 mcf，无需执行 --restore_sport。
+6.3 后独立查询
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ```
 
