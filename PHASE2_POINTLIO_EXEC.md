@@ -344,18 +344,107 @@ python3 deploy/go2_proof_deploy.py --iface eth10 --restore_sport
 ```
 
 ### 7.4 第 7 节执行结果回填（填完仅 commit & push `PHASE2_POINTLIO_EXEC.md`）
+
+**Point-LIO 原生编译成功，原厂模式下的测频探针两次均以段错误退出。** 7.2 未全部通过，按任务单跳过 7.3。全程保持原厂 `mcf`，未发送电机指令。
+
+WSL 仓库基线为 `92e3243`。通过 SCP 更新机载 `deploy/slam/`，复用机载的 `point_lio_ros2` 源码（上游 `a8e2d0d`）。28 个部署文件和 66 个上游源码文件在测试前后均通过 SHA-256 校验。
+
+| 步骤 | 退出码 | 实测结果 |
+|---|---:|---|
+| 7.2 依赖检查 | 0 | 9 个 ROS 包、3 个头文件、6 个 Python 模块均通过 |
+| 7.2 原厂模式探针 | 139 | 没有输出测量结果，点云频率、IMU 频率及加速度模长均未知 |
+| 7.2 原生编译 | 0 | `colcon` 总耗时 1 分 34 秒，已确认 `pointlio_mapping` 可执行文件存在。构建日志提示禁用与 pcap、PNG、libusb 相关的 I/O 功能 |
+| 7.3 释放后测频和静止验证 | — | `SKIPPED`，未释放控制权，未启动 `slam_only` |
+
+本轮没有重现上一轮的 XML 元素错误或 `pcl_ros` 缺包错误。编译后在 `mcf` 下设置 `PYTHONFAULTHANDLER=1` 并复测一次，退出码仍为 139。两次输出除进程号外一致，下面保留一份。两份对应的 ROS 日志均为 0 字节，未取得可定位崩溃原因的调用栈。Shell 在错误后回显了 Python 源码，源码中的 `[RESULT]` 是打印模板。不能据此判断雷达是否出流。
+
+机载包版本为 `ros-foxy-cyclonedds 0.7.0`、`ros-foxy-rmw-cyclonedds-cpp 0.7.11` 和 `ros-foxy-rclpy 1.0.13`。
+
 ```text
 --- 7.2 check 输出 ---
-(在此粘贴)
+=== [1] Clean Foxy environment check ===
+RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+CYCLONEDDS_URI=file:///tmp/cyclonedds_go2_foxy.xml
+=== [2] Required ROS 2 Foxy & C++ packages (pcl_ros NOT needed!) ===
+  [OK]   ros2 pkg rclcpp
+  [OK]   ros2 pkg rclpy
+  [OK]   ros2 pkg sensor_msgs
+  [OK]   ros2 pkg nav_msgs
+  [OK]   ros2 pkg geometry_msgs
+  [OK]   ros2 pkg tf2_ros
+  [OK]   ros2 pkg pcl_conversions
+  [OK]   ros2 pkg visualization_msgs
+  [OK]   ros2 pkg rmw_cyclonedds_cpp
+  [OK]   header /usr/include/eigen3/Eigen/Core
+  [OK]   header /usr/include/pcl-1.10/pcl/point_cloud.h
+  [OK]   header /usr/include/python3.8/Python.h
+=== [3] System /usr/bin/python3 modules for ros2_nav_node.py ===
+  [OK]   py3 numpy (1.17.4)
+  [OK]   py3 rclpy (ok)
+  [OK]   py3 tf2_ros (ok)
+  [OK]   py3 sensor_msgs (ok)
+  [OK]   py3 nav_msgs (ok)
+  [OK]   py3 geometry_msgs (ok)
 
 --- 7.2 mcf 下 probe_ros2 输出 ---
-(在此粘贴)
+[PROBE_ROS2] iface=eth10 | RMW=rmw_cyclonedds_cpp | URI=file:///tmp/cyclonedds_go2_foxy.xml
+(no matching topics in ros2 topic list)
+deploy/slam/run_native_foxy.sh: line 51: <PID> Segmentation fault      (core dumped) /usr/bin/python3 - <<'PY'
+import time, rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Imu, PointCloud2
+
+rclpy.init()
+node = Node("go2_l1_foxy_probe")
+qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+st = {"cloud": 0, "imu": 0, "c_frame": "", "i_frame": "", "acc_norm": 0.0, "acc": (0.0, 0.0, 0.0)}
+def cb_c(m):
+    st["cloud"] += 1
+    if not st["c_frame"]:
+        st["c_frame"] = m.header.frame_id
+def cb_i(m):
+    st["imu"] += 1
+    if not st["i_frame"]:
+        st["i_frame"] = m.header.frame_id
+        a = m.linear_acceleration
+        st["acc"] = (a.x, a.y, a.z)
+        st["acc_norm"] = (a.x*a.x + a.y*a.y + a.z*a.z) ** 0.5
+node.create_subscription(PointCloud2, "/utlidar/cloud", cb_c, qos)
+node.create_subscription(Imu, "/utlidar/imu", cb_i, qos)
+t0 = time.monotonic()
+while time.monotonic() - t0 < 5.0:
+    rclpy.spin_once(node, timeout_sec=0.05)
+dur = max(time.monotonic() - t0, 1e-3)
+print(
+    f"[RESULT] /utlidar/cloud={st['cloud']/dur:.2f} Hz (frame={st['c_frame']}) | "
+    f"/utlidar/imu={st['imu']/dur:.2f} Hz (frame={st['i_frame']}, |acc|={st['acc_norm']:.2f}, "
+    f"acc=({st['acc'][0]:+.2f},{st['acc'][1]:+.2f},{st['acc'][2]:+.2f}))"
+)
+node.destroy_node()
+rclpy.shutdown()
+PY
 
 --- 7.2 colcon build 结果 ---
-(在此粘贴)
+[PATCH] Patched IMU QoS -> SensorDataQoS() and replaced unused pcl_ros with system PCL!
+Starting >>> point_lio
+[Processing: point_lio]
+[Processing: point_lio]
+Finished <<< point_lio [1min 30s]
+--- stderr: point_lio
+** WARNING ** io features related to pcap will be disabled
+** WARNING ** io features related to png will be disabled
+** WARNING ** io features related to libusb-1.0 will be disabled
+---
+
+Summary: 1 package finished [1min 34s]
+  1 package had stderr output: point_lio
+[BUILD] SUCCESS! Built native Foxy point_lio in <HOME>/pointlio_foxy_ws
 
 --- 7.3 释放 mcf 后 probe_ros2、10 秒 slam_only 静止输出与 --restore_sport 结果 ---
-(在此粘贴)
+SKIPPED — 7.2 probe_ros2 退出码为 139，未释放 mcf，未运行 slam_only，无需恢复。
+原厂模式复测后的独立查询输出
+CheckMode: (0, {'form': '0', 'name': 'mcf'})
 ```
 
 
