@@ -770,32 +770,91 @@ echo \"=== RESTORE ===\"
 > 脱敏要求：请勿包含任何局域网 IP、用户名、密码或本机私有路径（可用 `<HOME>` / `<JETSON>` 代替）。
 
 - **9.1 更新 2 个文件 & `ros2_nav_node.py --self_test` 结果**：
-  - 状态：`[ ] PASS / [ ] FAIL`
-  - 输出摘要：
+  - 状态：`[x] PASS / [ ] FAIL`
+  - 输出摘要：`ROS2_NAV_NODE EXTRINSIC SELF-TEST (4/4): PASS`
+  - 基于 `6c855b5`，仅同步 `deploy/nav/ros2_nav_node.py` 和 `deploy/slam/run_native_foxy.sh`。机载文件与该提交的 SHA-256 校验一致。沿用已编译的两个工作区。
 - **9.2 `probe_ros2` 几何对齐门控 & 10 秒正立静止 `slam_only`**：
-  - `[GEOM_CHECK]` 判定：`[ ] UPRIGHT_LEVEL / [ ] CHECK_EXTRINSIC`
-  - 实测静止 `raw` / `base` / `yaw` / `z_cloud` / `z_map`：
+  - `[GEOM_CHECK]` 判定：`[ ] UPRIGHT_LEVEL / [x] CHECK_EXTRINSIC`
+  - Go2 在平地趴稳。原始点云 15.79 Hz，IMU 250.30 Hz，`/utlidar/cloud_base` 在采样期间未收到消息。IMU 的 `acc_z=+9.81 m/s²`，倾角 0.2°。原始点云低位拟合平面的 `z0=+0.068 m`，倾角 0.2°，中位绝对残差 0.024 m。截距未满足 `z0 < −0.02 m`。此次静止数据无法单独确定外参修正量。
+  - 实测静止 `raw` / `base` / `yaw` / `z_cloud` / `z_map`（最后一条）：`raw=(-0.05,-0.01,-0.01) m`，`base=(-0.34,-0.02,+0.04) m`，`yaw=+1.5°`，`z_cloud=[+0.15,+0.52,+1.32] m`，`z_map=[-0.32,+0.22,+0.61] m`。
+  - 按 9.2 使用 `timeout -s INT 12`，含初始化。记录到 9 条 `[SLAM]`，末条 `d0=0.04 m`。日志保留了 `elevation_map.py:167` 的 `RuntimeWarning`。
+  - `mcf` 释放一次，静止测试结束后立即执行 `--restore_sport`，独立 `CheckMode` 确认恢复。超时后本轮 `pointlio_mapping` 子进程仍在运行，核对进程身份后以 `SIGTERM` 结束。复查无残留测试节点，原厂模式仍为 `mcf`。
   - 完整日志粘贴：
     ```text
-    (请将 9.2 终端输出脱敏后粘贴于此)
+    Release: (0, None)
+    After: (0, {'form': '0', 'name': ''})
+    === PROBE_GEOM ===
+    [ENV] Overlaying CycloneDDS 0.10.x from <HOME>/cyclonedds010_ws
+    [PROBE_ROS2] iface=eth10 | RMW=rmw_cyclonedds_cpp | URI=file:///tmp/cyclonedds_go2_010.xml
+    /lf/lowstate [unitree_go/msg/LowState]
+    /lowstate [unitree_go/msg/LowState]
+    /uslam/cloud_map [sensor_msgs/msg/PointCloud2]
+    /uslam/frontend/cloud_world_ds [sensor_msgs/msg/PointCloud2]
+    /uslam/localization/cloud_world [sensor_msgs/msg/PointCloud2]
+    /uslam/map_file_pub [sensor_msgs/msg/PointCloud2]
+    /uslam/map_file_sub [sensor_msgs/msg/PointCloud2]
+    /uslam/navigation/global_path [sensor_msgs/msg/PointCloud2]
+    /utlidar/client_command [std_msgs/msg/String]
+    /utlidar/cloud [sensor_msgs/msg/PointCloud2]
+    /utlidar/cloud_base [sensor_msgs/msg/PointCloud2]
+    /utlidar/cloud_deskewed [sensor_msgs/msg/PointCloud2]
+    /utlidar/grid_map [sensor_msgs/msg/PointCloud2]
+    /utlidar/height_map [sensor_msgs/msg/PointCloud2]
+    /utlidar/height_map_array [unitree_go/msg/HeightMap]
+    /utlidar/imu [sensor_msgs/msg/Imu]
+    /utlidar/lidar_state [unitree_go/msg/LidarState]
+    /utlidar/mapping_cmd [std_msgs/msg/String]
+    /utlidar/range_info [geometry_msgs/msg/PointStamped]
+    /utlidar/range_map [sensor_msgs/msg/PointCloud2]
+    /utlidar/robot_odom [nav_msgs/msg/Odometry]
+    /utlidar/robot_pose [geometry_msgs/msg/PoseStamped]
+    /utlidar/server_log [std_msgs/msg/String]
+    /utlidar/switch [std_msgs/msg/String]
+    /utlidar/voxel_map [sensor_msgs/msg/PointCloud2]
+    /utlidar/voxel_map_compressed [unitree_go/msg/VoxelMapCompressed]
+    [RESULT] /utlidar/cloud=15.79 Hz (frame=utlidar_lidar) | /utlidar/cloud_base=0.00 Hz (frame=) | /utlidar/imu=250.30 Hz (frame=utlidar_imu, |acc|=9.81, acc=(+0.02,+0.01,+9.81), tilt=0.2deg, gyr=(-0.006,-0.000,+0.001))
+    [CLOUD /utlidar/cloud] N=33015 (mid=2910) | x[5,50,95]=[-1.40,+0.63,+1.83]m | z[5,25,50,75,95]=[+0.03,+0.12,+0.21,+0.42,+1.18]m | z<0:1% z>0:97%
+    [PLANE /utlidar/cloud] low25%: z=+0.003*x -0.003*y +0.068 (tilt=0.2deg, med_err=0.024m) | high25%: z=+0.039*x -0.087*y +0.262 (tilt=5.4deg, med_err=0.038m)
+    [BANDS /utlidar/cloud] x<-0.5:z10=+0.00,z90=+0.23(n=122) | x+0.5..1.5:z10=+0.05,z90=+0.32(n=1620) | x+1.5..2.5:z10=-0.03,z90=+0.07(n=12)
+    [GEOM_CHECK] VERDICT=CHECK_EXTRINSIC (acc_z=+9.81, imu_tilt=0.2deg, low_plane_z0=+0.068m tilt=0.2deg err=0.024m | high_plane_z0=+0.262m tilt=5.4deg err=0.038m) -> STOP before walk-loop and report output for exact extrinsic_R calibration!
+    === SLAM_STATIC_10S ===
+    [ENV] Overlaying CycloneDDS 0.10.x from <HOME>/cyclonedds010_ws
+    [SLAM_ONLY] Launching native Foxy Point-LIO + upright Go2 base monitor (iface=eth10)...
+    Multi thread started
+    lidar_type: 5
+    ~~~~<HOME>/pointlio_foxy_ws/src/point_lio/ file opened
+    first lidar time1.79804e+09
+    [INFO] [1798043191.677947040] [laserMapping]: IMU Initializing: 1.0 %
+    [WARN] [1798043191.678155168] [laserMapping]: Reset ImuProcess
+    [INFO] [1798043191.742705056] [laserMapping]: IMU Initializing: 8.0 %
+    [INFO] [1798043191.807876992] [laserMapping]: IMU Initializing: 30.0 %
+    [INFO] [1798043191.872886784] [laserMapping]: IMU Initializing: 68.0 %
+    [INFO] [1798043191.873014368] [laserMapping]: IMU Initializing: 100.0 %
+    [INFO] [1798043193.212652096] [proof_parkour_nav]: PROOF ParkourNavNode ready (profile=conservative, slam_only=True, extrinsic=True, radar_xyz=(0.28945, 0.0, -0.046825), radar_rpy_deg=(0.0, 0.0, 0.0), odom=/aft_mapped_to_init, cloud=/cloud_registered)
+    [INFO] [1798043193.268362048] [proof_parkour_nav]: [SLAM] odom=155.3Hz cloud=19.4Hz | raw=(-0.06,+0.02,-0.02)m rpy=(-0.4,-1.0,+0.8)deg | base=(-0.35,+0.01,+0.02)m yaw= +0.8deg | d0=0.01m | z_cloud=[-0.08,+0.14,+0.49]m | z_map=[-0.32,-0.32,+0.33]m
+    [INFO] [1798043194.265671424] [proof_parkour_nav]: [SLAM] odom=213.6Hz cloud=15.5Hz | raw=(-0.06,-0.01,-0.01)m rpy=(-0.5,-0.5,+1.6)deg | base=(-0.35,-0.02,+0.04)m yaw= +1.6deg | d0=0.04m | z_cloud=[-0.00,+0.45,+1.35]m | z_map=[-0.32,+0.18,+0.55]m
+    [INFO] [1798043195.266857600] [proof_parkour_nav]: [SLAM] odom=188.4Hz cloud=15.2Hz | raw=(-0.05,-0.02,+0.00)m rpy=(-0.2,-0.2,+1.8)deg | base=(-0.34,-0.03,+0.05)m yaw= +1.8deg | d0=0.05m | z_cloud=[+0.01,+0.14,+0.57]m | z_map=[-0.32,+0.19,+0.57]m
+    [INFO] [1798043196.266676224] [proof_parkour_nav]: [SLAM] odom=192.8Hz cloud=15.5Hz | raw=(-0.06,-0.00,-0.01)m rpy=(-0.5,-0.6,+0.9)deg | base=(-0.35,-0.01,+0.03)m yaw= +0.9deg | d0=0.02m | z_cloud=[-0.05,+0.14,+0.53]m | z_map=[-0.32,+0.21,+0.60]m
+    [INFO] [1798043197.267617184] [proof_parkour_nav]: [SLAM] odom=198.4Hz cloud=15.4Hz | raw=(-0.06,-0.01,-0.01)m rpy=(-0.5,-0.7,+1.0)deg | base=(-0.35,-0.01,+0.03)m yaw= +1.0deg | d0=0.03m | z_cloud=[+0.02,+0.53,+1.40]m | z_map=[-0.32,+0.21,+0.60]m
+    [INFO] [1798043198.266396256] [proof_parkour_nav]: [SLAM] odom=187.0Hz cloud=15.5Hz | raw=(-0.05,-0.00,-0.01)m rpy=(-0.4,-0.8,+0.8)deg | base=(-0.34,-0.00,+0.03)m yaw= +0.8deg | d0=0.02m | z_cloud=[+0.14,+0.52,+1.37]m | z_map=[-0.32,+0.21,+0.60]m
+    [INFO] [1798043199.266170048] [proof_parkour_nav]: [SLAM] odom=192.9Hz cloud=15.4Hz | raw=(-0.04,-0.01,-0.01)m rpy=(-0.4,-0.5,+1.0)deg | base=(-0.33,-0.01,+0.04)m yaw= +1.0deg | d0=0.04m | z_cloud=[-0.05,+0.15,+0.52]m | z_map=[-0.32,+0.21,+0.61]m
+    [INFO] [1798043200.266464768] [proof_parkour_nav]: [SLAM] odom=186.6Hz cloud=15.3Hz | raw=(-0.05,-0.02,-0.01)m rpy=(-0.5,-0.7,+1.7)deg | base=(-0.34,-0.02,+0.04)m yaw= +1.7deg | d0=0.04m | z_cloud=[+0.04,+0.48,+1.29]m | z_map=[-0.32,+0.22,+0.61]m
+    [INFO] [1798043201.266257152] [proof_parkour_nav]: [SLAM] odom=190.2Hz cloud=15.4Hz | raw=(-0.05,-0.01,-0.01)m rpy=(-0.4,-0.6,+1.5)deg | base=(-0.34,-0.02,+0.04)m yaw= +1.5deg | d0=0.04m | z_cloud=[+0.15,+0.52,+1.32]m | z_map=[-0.32,+0.22,+0.61]m
+    [WARN] [1798043201.528191616] [laserMapping]: catch sig 2
+    <JETSON_REPO>/deploy/nav/elevation_map.py:167: RuntimeWarning: invalid value encountered in greater
+      np.where(obs_z > prev_h + 0.04, 0.75 * obs_z + 0.25 * prev_h, self.ema_alpha * obs_z + (1.0 - self.ema_alpha) * prev_h),
+    === RESTORE ===
+    [MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+    [MSC] SelectMode('mcf') -> code=0
+    [MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
     ```
 - **9.3 Phase 2 动态行走闭环测试**（若 9.2 为 `CHECK_EXTRINSIC` 则标注 `SKIPPED`）：
-  - D435i 状态：`[ ] 已连接 / [ ] 未连接(--blind_only)`
-  - 场地轨迹尺寸（如 `3m x 3m`）：
-  - 关键里程点记录：
-    - 趴下静止：`raw=(...)`, `base=(...)`, `yaw=...`
-    - 站立静止：`raw=(...)`, `base=(...)`, `yaw=...`
-    - 前走 `1 m` 后：`raw=(...)`, `base=(...)`, `yaw=...`（方向符号：`+X` / `-X` / 其他）
-    - 左转 `90°` 后：`yaw=...`（方向符号：`+90°` / `-90°`）
-    - 回到起点静止：`d0=... m`
-  - PROOF `summary.json` 关键指标（`duration_s`, `exit_reason`, `max_lowstate_age_ms`, `max_temp`）：
-  - `/tmp/phase2_walk_slam.log` 关键片段（每隔 2–3 秒采样或完整粘贴）：
-    ```text
-    (请将 9.3 关键日志脱敏后粘贴于此)
-    ```
+  - 状态：`SKIPPED`。9.2 返回 `CHECK_EXTRINSIC`，未启动运控或行走测试。
+  - D435i 状态：机载 USB 枚举未发现 D435i。未启动 `--blind_only`。
+  - 场地轨迹、关键里程点、闭环误差、运控摘要和行走日志均未采集。趴下时的静止数据见 9.2。
 - **9.4 Phase 0 `AUTO <-> MANUAL` 与 `0.30 s` 看门狗联调（可选）**：
-  - 状态：`[ ] PASS / [ ] SKIPPED / [ ] FAIL`
-  - 验证明细（`Hold A -> AUTO` / `摇杆或Y接管` / `Ctrl+C 0.30s 刹停`）：
+  - 状态：`[ ] PASS / [x] SKIPPED / [ ] FAIL`
+  - 验证明细：9.3 未执行，未测试自动前进、人工接管或断流刹停。
 
 回填完成后执行：
 ```bash
