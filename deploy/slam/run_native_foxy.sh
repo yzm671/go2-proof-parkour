@@ -177,37 +177,139 @@ PY
     echo "[PROBE_ROS2] iface=${GO2_IFACE} | RMW=${RMW_IMPLEMENTATION:-default} | URI=${CYCLONEDDS_URI:-unset}"
     ros2 topic list -t 2>&1 | grep -iE "utlidar|lowstate|imu|cloud" || echo "(no matching topics in ros2 topic list)"
     /usr/bin/python3 - <<'PY'
-import time, rclpy
+import math, time
+import numpy as np
+import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Imu, PointCloud2
 
+def unpack_xyz(msg):
+    n_pts = int(msg.width) * int(msg.height)
+    if n_pts == 0 or not msg.data:
+        return np.zeros((0, 3), dtype=np.float32)
+    offs = {f.name: int(f.offset) for f in msg.fields if f.name in ("x", "y", "z")}
+    if len(offs) < 3:
+        return np.zeros((0, 3), dtype=np.float32)
+    dt = np.dtype({"names": ["x", "y", "z"], "formats": ["<f4", "<f4", "<f4"],
+                   "offsets": [offs["x"], offs["y"], offs["z"]], "itemsize": int(msg.point_step)})
+    arr = np.frombuffer(bytes(msg.data), dtype=dt, count=n_pts)
+    pts = np.column_stack((arr["x"], arr["y"], arr["z"])).astype(np.float32)
+    return pts[np.all(np.isfinite(pts), axis=1)]
+
+def summarize_cloud(name, pts):
+    if pts.shape[0] < 30:
+        print(f"[CLOUD {name}] too few points ({pts.shape[0]})")
+        return None
+    r_xy = np.hypot(pts[:, 0], pts[:, 1])
+    # Filter near-field body clutter (<0.45 m) and far noise (>6.0 m)
+    near = pts[(r_xy >= 0.45) & (r_xy <= 4.0)]
+    if near.shape[0] < 30:
+        near = pts
+    zp = np.percentile(near[:, 2], [5, 25, 50, 75, 95])
+    xp = np.percentile(near[:, 0], [5, 50, 95])
+    frac_neg = float(np.mean(near[:, 2] < -0.02))
+    frac_pos = float(np.mean(near[:, 2] > +0.02))
+    print(
+        f"[CLOUD {name}] N={pts.shape[0]} (mid={near.shape[0]}) | "
+        f"x[5,50,95]=[{xp[0]:+.2f},{xp[1]:+.2f},{xp[2]:+.2f}]m | "
+        f"z[5,25,50,75,95]=[{zp[0]:+.2f},{zp[1]:+.2f},{zp[2]:+.2f},{zp[3]:+.2f},{zp[4]:+.2f}]m | "
+        f"z<0:{frac_neg*100:.0f}% z>0:{frac_pos*100:.0f}%"
+    )
+    # Check floor/ceiling plane slope along X at r_xy in [0.6, 2.5] m
+    ring = pts[(r_xy >= 0.6) & (r_xy <= 2.5)]
+    if ring.shape[0] < 30:
+        return None
+    # Pick candidate floor/ground slice: [p5..p30] or [p70..p95] (rejects bottom/top 5% multipath spikes)
+    z_p5, z_p30, z_p70, z_p95 = np.percentile(ring[:, 2], [5, 30, 70, 95])
+    lo_pts = ring[(ring[:, 2] >= z_p5) & (ring[:, 2] <= z_p30)]
+    hi_pts = ring[(ring[:, 2] >= z_p70) & (ring[:, 2] <= z_p95)]
+
+    def fit_plane(sub):
+        if sub.shape[0] < 15:
+            return (0.0, 0.0, 0.0, 99.0, 99.0)
+        A = np.column_stack((sub[:, 0], sub[:, 1], np.ones(sub.shape[0])))
+        coef, _, _, _ = np.linalg.lstsq(A, sub[:, 2], rcond=None)
+        a, b, c = float(coef[0]), float(coef[1]), float(coef[2])
+        resid = float(np.median(np.abs(sub[:, 2] - (a * sub[:, 0] + b * sub[:, 1] + c))))
+        tilt_deg = math.degrees(math.atan(math.hypot(a, b)))
+        return (a, b, c, tilt_deg, resid)
+
+    la, lb, lc, lt, lr = fit_plane(lo_pts)
+    ha, hb, hc, ht, hr = fit_plane(hi_pts)
+    print(
+        f"[PLANE {name}] low25%: z={la:+.3f}*x {lb:+.3f}*y {lc:+.3f} (tilt={lt:.1f}deg, med_err={lr:.3f}m) | "
+        f"high25%: z={ha:+.3f}*x {hb:+.3f}*y {hc:+.3f} (tilt={ht:.1f}deg, med_err={hr:.3f}m)"
+    )
+    # Print z_lo (10th pct) & z_hi (90th pct) in forward vs backward x bands
+    bands = []
+    for label, x0, x1 in [("x<-0.5", -3.0, -0.5), ("x+0.5..1.5", 0.5, 1.5), ("x+1.5..2.5", 1.5, 2.5)]:
+        bpts = pts[(pts[:, 0] >= x0) & (pts[:, 0] < x1) & (np.abs(pts[:, 1]) < 1.5)]
+        if bpts.shape[0] >= 10:
+            bands.append(f"{label}:z10={np.percentile(bpts[:,2],10):+.2f},z90={np.percentile(bpts[:,2],90):+.2f}(n={bpts.shape[0]})")
+    if bands:
+        print(f"[BANDS {name}] " + " | ".join(bands))
+    return {"lo": (la, lb, lc, lt, lr), "hi": (ha, hb, hc, ht, hr), "zp": zp}
+
 rclpy.init()
 node = Node("go2_l1_foxy_probe")
 qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
-st = {"cloud": 0, "imu": 0, "c_frame": "", "i_frame": "", "acc_norm": 0.0, "acc": (0.0, 0.0, 0.0)}
+st = {"cloud": 0, "cbase": 0, "imu": 0, "c_frame": "", "cb_frame": "", "i_frame": "",
+      "accs": [], "gyrs": [], "pts_cloud": [], "pts_cbase": []}
 def cb_c(m):
     st["cloud"] += 1
     if not st["c_frame"]:
         st["c_frame"] = m.header.frame_id
+    if len(st["pts_cloud"]) < 8:
+        st["pts_cloud"].append(unpack_xyz(m))
+def cb_cb(m):
+    st["cbase"] += 1
+    if not st["cb_frame"]:
+        st["cb_frame"] = m.header.frame_id
+    if len(st["pts_cbase"]) < 4:
+        st["pts_cbase"].append(unpack_xyz(m))
 def cb_i(m):
     st["imu"] += 1
     if not st["i_frame"]:
         st["i_frame"] = m.header.frame_id
-        a = m.linear_acceleration
-        st["acc"] = (a.x, a.y, a.z)
-        st["acc_norm"] = (a.x*a.x + a.y*a.y + a.z*a.z) ** 0.5
+    a = m.linear_acceleration
+    g = m.angular_velocity
+    if len(st["accs"]) < 400:
+        st["accs"].append((a.x, a.y, a.z))
+        st["gyrs"].append((g.x, g.y, g.z))
 node.create_subscription(PointCloud2, "/utlidar/cloud", cb_c, qos)
+node.create_subscription(PointCloud2, "/utlidar/cloud_base", cb_cb, qos)
 node.create_subscription(Imu, "/utlidar/imu", cb_i, qos)
 t0 = time.monotonic()
 while time.monotonic() - t0 < 5.0:
     rclpy.spin_once(node, timeout_sec=0.05)
 dur = max(time.monotonic() - t0, 1e-3)
+acc_m = np.mean(st["accs"], axis=0) if st["accs"] else np.zeros(3)
+gyr_m = np.mean(st["gyrs"], axis=0) if st["gyrs"] else np.zeros(3)
+acc_norm = float(np.linalg.norm(acc_m))
+imu_tilt = math.degrees(math.acos(max(-1.0, min(1.0, abs(float(acc_m[2])) / max(acc_norm, 1e-6)))))
 print(
     f"[RESULT] /utlidar/cloud={st['cloud']/dur:.2f} Hz (frame={st['c_frame']}) | "
-    f"/utlidar/imu={st['imu']/dur:.2f} Hz (frame={st['i_frame']}, |acc|={st['acc_norm']:.2f}, "
-    f"acc=({st['acc'][0]:+.2f},{st['acc'][1]:+.2f},{st['acc'][2]:+.2f}))"
+    f"/utlidar/cloud_base={st['cbase']/dur:.2f} Hz (frame={st['cb_frame']}) | "
+    f"/utlidar/imu={st['imu']/dur:.2f} Hz (frame={st['i_frame']}, |acc|={acc_norm:.2f}, "
+    f"acc=({acc_m[0]:+.2f},{acc_m[1]:+.2f},{acc_m[2]:+.2f}), tilt={imu_tilt:.1f}deg, "
+    f"gyr=({gyr_m[0]:+.3f},{gyr_m[1]:+.3f},{gyr_m[2]:+.3f}))"
 )
+c_info = summarize_cloud("/utlidar/cloud", np.vstack(st["pts_cloud"])) if st["pts_cloud"] else None
+if st["pts_cbase"]:
+    summarize_cloud("/utlidar/cloud_base", np.vstack(st["pts_cbase"]))
+if c_info is not None and acc_norm > 5.0:
+    la, lb, lc, lt, lr = c_info["lo"]
+    ha, hb, hc, ht, hr = c_info["hi"]
+    # Upright level check: IMU +Z up (acc_z > +8.5, tilt < 6 deg) AND flat floor below L1 (lc < 0, lt < 6 deg, lr < 0.06)
+    if acc_m[2] > 8.5 and imu_tilt < 6.0 and lc < -0.02 and lt < 6.0 and lr < 0.06:
+        print("[GEOM_CHECK] VERDICT=UPRIGHT_LEVEL (IMU +Z up AND /utlidar/cloud floor is level below L1 -> SAFE for dynamic walk-loop!)")
+    else:
+        print(
+            f"[GEOM_CHECK] VERDICT=CHECK_EXTRINSIC (acc_z={acc_m[2]:+.2f}, imu_tilt={imu_tilt:.1f}deg, "
+            f"low_plane_z0={lc:+.3f}m tilt={lt:.1f}deg err={lr:.3f}m | high_plane_z0={hc:+.3f}m tilt={ht:.1f}deg err={hr:.3f}m) "
+            "-> STOP before walk-loop and report output for exact extrinsic_R calibration!"
+        )
 node.destroy_node()
 rclpy.shutdown()
 PY

@@ -5,14 +5,15 @@ Bridges 3D SLAM (`Point-LIO` / `dfloreaa/point_lio_ros2`) + RViz2/Foxglove Goal 
 -> `deploy/nav/` -> Loopback UDP (`127.0.0.1:15001/15002`) -> Real-Time 50 Hz
 `deploy/go2_proof_deploy.py --nav_udp`.
 
-CRITICAL GO2 EXTRINSIC CORRECTION:
-  On Unitree Go2, the built-in L1 LiDAR (`radar_joint`) is mounted UPSIDE-DOWN
-  and pitched 15.09 deg forward/downward at:
-    xyz = (0.28945, 0.0, -0.046825) m, rpy = (0.0, 2.8782, 0.0) rad.
-  Point-LIO tracks the L1 sensor pose `T_odom_radar` in gravity-aligned `odom`
-  (+Z up). This node converts `T_odom_radar` into Go2's exact upright center-of-body
-  pose `T_odom_base = T_odom_radar @ inv(T_base_radar)` so `base_yaw = 0` points
-  FORWARD (+X) instead of 180 deg backward!
+GO2 L1 EXTRINSIC HANDLING:
+  On real Go2 EDU hardware (verified via live `/utlidar/imu` telemetry), the
+  onboard `utlidar` stack can publish gravity-upright IMU (`acc_z ≈ +9.8 m/s²`),
+  making Point-LIO's `T_odom_radar` already upright (+Z up) rather than
+  URDF-inverted `rpy=(0, 2.8782, 0)`. Therefore this node defaults to upright
+  `--radar_rpy_deg 0,0,0` with chin lever-arm `--radar_xyz 0.28945,0.0,-0.046825`
+  and exposes both flags for 1-line empirical sign tuning (e.g. `0,0,180` if
+  Point-LIO +X points backward, or `0,164.909,0` for raw URDF upside-down).
+  Conversion: `T_odom_base = T_odom_radar @ inv(T_base_radar)`.
 
 Topics Subscribed:
   - `/aft_mapped_to_init` (nav_msgs/Odometry, from Point-LIO)
@@ -54,9 +55,45 @@ from deploy.nav.traversability import (
     ParkourTraversabilityAnalyzer,
 )
 
-# Exact Go2 URDF `radar_joint` (base -> radar): xyz=(0.28945, 0, -0.046825), rpy=(0, 2.8782, 0)
-GO2_RADAR_POS_BASE = np.array([0.28945, 0.0, -0.046825], dtype=np.float64)
-GO2_RADAR_PITCH_RAD = 2.8782
+# Default Go2 chin lever-arm (base -> radar) in upright base frame:
+#   +0.28945 m forward (+X), 0.0 m lateral, -0.046825 m below base (-Z).
+# Live Go2 `/utlidar/imu` reports acc ≈ (+0.2, 0.0, +9.8) m/s² (upright +Z up),
+# so default radar rotation relative to base is (0, 0, 0) deg instead of 164.9 deg.
+DEFAULT_RADAR_XYZ = (0.28945, 0.0, -0.046825)
+DEFAULT_RADAR_RPY_DEG = (0.0, 0.0, 0.0)
+
+
+def _parse_vec3(spec: str, name: str) -> tuple[float, float, float]:
+    parts = [s.strip() for s in str(spec).split(",") if s.strip() != ""]
+    if len(parts) != 3:
+        raise ValueError(f"{name} must have 3 comma-separated floats, got {spec!r}")
+    return float(parts[0]), float(parts[1]), float(parts[2])
+
+
+def _rpy_deg_to_rot(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarray:
+    """Standard ROS/URDF intrinsic ZYX rotation matrix R = Rz(yaw) @ Ry(pitch) @ Rx(roll)."""
+    rr, rp, ry = math.radians(roll_deg), math.radians(pitch_deg), math.radians(yaw_deg)
+    cr, sr = math.cos(rr), math.sin(rr)
+    cp, sp = math.cos(rp), math.sin(rp)
+    cy, sy = math.cos(ry), math.sin(ry)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]], dtype=np.float64)
+    ry_m = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]], dtype=np.float64)
+    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return rz @ ry_m @ rx
+
+
+def _rot_to_rpy_deg(r: np.ndarray) -> tuple[float, float, float]:
+    """Extract (roll, pitch, yaw) in degrees from 3x3 rotation matrix (ZYX convention)."""
+    sy = -float(r[2, 0])
+    sy = max(-1.0, min(1.0, sy))
+    pitch = math.asin(sy)
+    if abs(abs(sy) - 1.0) > 1e-6:
+        roll = math.atan2(float(r[2, 1]), float(r[2, 2]))
+        yaw = math.atan2(float(r[1, 0]), float(r[0, 0]))
+    else:
+        roll = 0.0
+        yaw = math.atan2(-float(r[0, 1]), float(r[1, 1]))
+    return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
 
 
 def _quat_xyzw_to_rot(x: float, y: float, z: float, w: float) -> np.ndarray:
@@ -103,21 +140,22 @@ def _rot_to_quat_xyzw(r: np.ndarray) -> tuple[float, float, float, float]:
     return float(x), float(y), float(z), float(w)
 
 
-def _make_go2_base_to_radar() -> tuple[np.ndarray, np.ndarray]:
-    """Return (R_base_radar, t_base_radar) from Go2 URDF `radar_joint`."""
-    c = math.cos(GO2_RADAR_PITCH_RAD)
-    s = math.sin(GO2_RADAR_PITCH_RAD)
-    r_br = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
-    return r_br, GO2_RADAR_POS_BASE.copy()
-
-
-_R_BASE_RADAR, _T_BASE_RADAR = _make_go2_base_to_radar()
+def make_base_to_radar(
+    xyz: tuple[float, float, float] = DEFAULT_RADAR_XYZ,
+    rpy_deg: tuple[float, float, float] = DEFAULT_RADAR_RPY_DEG,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return (R_base_radar, t_base_radar) from configurable xyz (m) and rpy (deg)."""
+    r_br = _rpy_deg_to_rot(rpy_deg[0], rpy_deg[1], rpy_deg[2])
+    t_br = np.array([xyz[0], xyz[1], xyz[2]], dtype=np.float64)
+    return r_br, t_br
 
 
 def radar_pose_to_base_pose(
     pos_w_radar: np.ndarray,
     quat_xyzw_radar: tuple[float, float, float, float],
     *,
+    r_base_radar: np.ndarray | None = None,
+    t_base_radar: np.ndarray | None = None,
     apply_go2_extrinsic: bool = True,
 ) -> tuple[np.ndarray, tuple[float, float, float, float], float]:
     """Convert Point-LIO sensor pose T_odom_radar -> upright Go2 T_odom_base.
@@ -132,8 +170,13 @@ def radar_pose_to_base_pose(
         yaw = math.atan2(float(r_wr[1, 0]), float(r_wr[0, 0]))
         return p_r.astype(np.float32), quat_xyzw_radar, float(yaw)
 
-    r_wb = r_wr @ _R_BASE_RADAR.T
-    p_b = p_r - r_wb @ _T_BASE_RADAR
+    if r_base_radar is None or t_base_radar is None:
+        r_br, t_br = make_base_to_radar()
+    else:
+        r_br, t_br = r_base_radar, t_base_radar
+
+    r_wb = r_wr @ r_br.T
+    p_b = p_r - r_wb @ t_br
     yaw = math.atan2(float(r_wb[1, 0]), float(r_wb[0, 0]))
     q_wb = _rot_to_quat_xyzw(r_wb)
     return p_b.astype(np.float32), q_wb, float(yaw)
@@ -171,24 +214,38 @@ def quat_to_yaw(x: float, y: float, z: float, w: float) -> float:
 
 
 def run_offline_self_test() -> None:
-    """Verify exact upside-down Go2 L1 -> upright base extrinsic inversion."""
-    q_br = _rot_to_quat_xyzw(_R_BASE_RADAR)
-    # Case 1: Go2 sits upright at origin facing +X -> radar pose equals T_base_radar
-    pb, qb, yaw = radar_pose_to_base_pose(_T_BASE_RADAR, q_br, apply_go2_extrinsic=True)
-    assert np.allclose(pb, [0.0, 0.0, 0.0], atol=1e-5), f"Expected origin, got {pb}"
-    assert abs(yaw) < 1e-5, f"Expected yaw=0, got {yaw}"
-    r_chk = _quat_xyzw_to_rot(*qb)
-    assert np.allclose(r_chk, np.eye(3), atol=1e-5), f"Expected identity base rotation, got {r_chk}"
+    """Verify configurable base->radar extrinsic inversion across upright, yaw-180, and URDF-inverted cases."""
+    # Case 1: Default upright (0, 0, 0) deg — radar at origin -> base is 0.28945 m behind and 0.046825 m above
+    r_up, t_up = make_base_to_radar(DEFAULT_RADAR_XYZ, (0.0, 0.0, 0.0))
+    pb1, qb1, yaw1 = radar_pose_to_base_pose(
+        np.zeros(3), (0.0, 0.0, 0.0, 1.0), r_base_radar=r_up, t_base_radar=t_up
+    )
+    assert np.allclose(pb1, [-0.28945, 0.0, +0.046825], atol=1e-5), f"Case 1 failed: {pb1}"
+    assert abs(yaw1) < 1e-5, f"Case 1 yaw failed: {yaw1}"
+    assert np.allclose(_quat_xyzw_to_rot(*qb1), np.eye(3), atol=1e-5)
 
-    # Case 2: Go2 at (2.0, -1.0, 0.34) rotated +90 deg left (+Y)
+    # Case 2: Upright yaw-flipped (0, 0, 180) deg — Go2 faces -X_odom, radar at origin -> base is +0.28945 m in X_odom
+    r_y180, t_y180 = make_base_to_radar(DEFAULT_RADAR_XYZ, (0.0, 0.0, 180.0))
+    pb2, _, yaw2 = radar_pose_to_base_pose(
+        np.zeros(3), (0.0, 0.0, 0.0, 1.0), r_base_radar=r_y180, t_base_radar=t_y180
+    )
+    assert np.allclose(pb2, [+0.28945, 0.0, +0.046825], atol=1e-5), f"Case 2 failed: {pb2}"
+    assert abs(abs(yaw2) - math.pi) < 1e-5, f"Case 2 yaw failed: {yaw2}"
+
+    # Case 3: Legacy URDF upside-down (0, 164.909, 0) deg — Go2 at (2, -1, 0.34) yaw=+90 deg
+    r_urdf, t_urdf = make_base_to_radar(DEFAULT_RADAR_XYZ, (0.0, math.degrees(2.8782), 0.0))
     r_wb_true = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
     p_wb_true = np.array([2.0, -1.0, 0.34], dtype=np.float64)
-    p_wr = p_wb_true + r_wb_true @ _T_BASE_RADAR
-    q_wr = _rot_to_quat_xyzw(r_wb_true @ _R_BASE_RADAR)
-    pb2, _, yaw2 = radar_pose_to_base_pose(p_wr, q_wr, apply_go2_extrinsic=True)
-    assert np.allclose(pb2, p_wb_true, atol=1e-5), f"Got {pb2} vs {p_wb_true}"
-    assert abs(yaw2 - math.pi / 2.0) < 1e-5, f"Got yaw={yaw2}"
-    print("ROS2_NAV_NODE EXTRINSIC SELF-TEST (2/2): PASS")
+    p_wr = p_wb_true + r_wb_true @ t_urdf
+    q_wr = _rot_to_quat_xyzw(r_wb_true @ r_urdf)
+    pb3, _, yaw3 = radar_pose_to_base_pose(p_wr, q_wr, r_base_radar=r_urdf, t_base_radar=t_urdf)
+    assert np.allclose(pb3, p_wb_true, atol=1e-5), f"Case 3 failed: {pb3} vs {p_wb_true}"
+    assert abs(yaw3 - math.pi / 2.0) < 1e-5, f"Case 3 yaw failed: {yaw3}"
+
+    # Case 4: Passthrough (apply_go2_extrinsic=False)
+    pb4, _, yaw4 = radar_pose_to_base_pose(np.array([1.2, -0.4, 0.25]), (0.0, 0.0, 0.0, 1.0), apply_go2_extrinsic=False)
+    assert np.allclose(pb4, [1.2, -0.4, 0.25], atol=1e-5) and abs(yaw4) < 1e-5
+    print("ROS2_NAV_NODE EXTRINSIC SELF-TEST (4/4): PASS")
 
 
 def main():
@@ -198,7 +255,23 @@ def main():
     p.add_argument("--odom_topic", type=str, default="/aft_mapped_to_init", help="Point-LIO odometry topic.")
     p.add_argument("--cloud_topic", type=str, default="/cloud_registered", help="Point-LIO registered 3D cloud topic.")
     p.add_argument("--goal_topic", type=str, default="/goal_pose", help="Target goal PoseStamped topic.")
-    p.add_argument("--no_go2_radar_extrinsic", action="store_true", help="Disable Go2 upside-down L1->base transform (if odom is already upright base).")
+    p.add_argument(
+        "--radar_xyz",
+        type=str,
+        default="0.28945,0.0,-0.046825",
+        help="Base->radar translation x,y,z (m) in upright base frame (default Go2 chin).",
+    )
+    p.add_argument(
+        "--radar_rpy_deg",
+        type=str,
+        default="0.0,0.0,0.0",
+        help="Base->radar rotation roll,pitch,yaw (deg). Default 0,0,0 (upright); use 0,0,180 if +X is backward.",
+    )
+    p.add_argument(
+        "--no_go2_radar_extrinsic",
+        action="store_true",
+        help="Disable base->radar lever-arm/rotation transform completely (raw odom passthrough).",
+    )
     p.add_argument("--slam_only", action="store_true", help="Read-only SLAM monitor mode: log upright base pose & map, NEVER send non-zero cmd_vel.")
     p.add_argument("--nav_tx_port", type=int, default=15001, help="UDP port to send cmd_vel to go2_proof_deploy.py.")
     p.add_argument("--nav_rx_port", type=int, default=15002, help="UDP port to receive PROOF status (gate_open).")
@@ -226,7 +299,12 @@ def main():
             self.mppi = ParkourMPPIPlanner(profile=args.profile, num_samples=256, horizon_steps=20, dt=0.10)
 
             self.apply_extrinsic = not bool(args.no_go2_radar_extrinsic)
+            self.radar_xyz = _parse_vec3(args.radar_xyz, "--radar_xyz")
+            self.radar_rpy_deg = _parse_vec3(args.radar_rpy_deg, "--radar_rpy_deg")
+            self.r_base_radar, self.t_base_radar = make_base_to_radar(self.radar_xyz, self.radar_rpy_deg)
             self.slam_only = bool(args.slam_only)
+            self.raw_radar_pos = np.zeros(3, dtype=np.float32)
+            self.raw_radar_rpy_deg = (0.0, 0.0, 0.0)
             self.robot_pos = np.array([0.0, 0.0, 0.34], dtype=np.float32)
             self.robot_quat = (0.0, 0.0, 0.0, 1.0)
             self.robot_yaw = 0.0
@@ -267,16 +345,23 @@ def main():
             self.create_timer(1.0 / max(args.rate_hz, 1.0), self._on_timer)
             self.get_logger().info(
                 f"PROOF ParkourNavNode ready (profile={args.profile}, slam_only={self.slam_only}, "
-                f"go2_radar_extrinsic={self.apply_extrinsic}, odom={args.odom_topic}, cloud={args.cloud_topic})"
+                f"extrinsic={self.apply_extrinsic}, radar_xyz={self.radar_xyz}, radar_rpy_deg={self.radar_rpy_deg}, "
+                f"odom={args.odom_topic}, cloud={args.cloud_topic})"
             )
 
         def _on_odom(self, msg: Odometry) -> None:
             self.odom_msgs += 1
             p_ = msg.pose.pose.position
             q_ = msg.pose.pose.orientation
+            p_raw = np.array([float(p_.x), float(p_.y), float(p_.z)], dtype=np.float64)
+            q_raw = (float(q_.x), float(q_.y), float(q_.z), float(q_.w))
+            self.raw_radar_pos = p_raw.astype(np.float32)
+            self.raw_radar_rpy_deg = _rot_to_rpy_deg(_quat_xyzw_to_rot(*q_raw))
             pb, qb, yaw = radar_pose_to_base_pose(
-                np.array([float(p_.x), float(p_.y), float(p_.z)], dtype=np.float64),
-                (float(q_.x), float(q_.y), float(q_.z), float(q_.w)),
+                p_raw,
+                q_raw,
+                r_base_radar=self.r_base_radar,
+                t_base_radar=self.t_base_radar,
                 apply_go2_extrinsic=self.apply_extrinsic,
             )
             self.robot_pos = pb
@@ -420,11 +505,31 @@ def main():
                     dur = max(time.monotonic() - self.t_start, 1e-3)
                     d0 = float(np.linalg.norm(self.robot_pos - self.init_pos)) if self.init_pos is not None else 0.0
                     valid_h = l_grid.height[l_grid.hits > 0]
-                    h_str = f"z_map=[{np.percentile(valid_h, 5):.2f},{np.percentile(valid_h, 95):.2f}]m" if valid_h.size > 10 else "z_map=empty"
+                    if valid_h.size > 10:
+                        h_str = (
+                            f"z_map=[{np.percentile(valid_h, 5):+.2f},{np.percentile(valid_h, 50):+.2f},"
+                            f"{np.percentile(valid_h, 95):+.2f}]m"
+                        )
+                    else:
+                        h_str = "z_map=empty"
+                    if self.latest_cloud.shape[0] > 10:
+                        cz = self.latest_cloud[:, 2]
+                        cz = cz[np.isfinite(cz)]
+                        c_str = (
+                            f"z_cloud=[{np.percentile(cz, 5):+.2f},{np.percentile(cz, 50):+.2f},"
+                            f"{np.percentile(cz, 95):+.2f}]m"
+                            if cz.size > 10
+                            else "z_cloud=empty"
+                        )
+                    else:
+                        c_str = "z_cloud=empty"
+                    rr, rp, ry = self.raw_radar_rpy_deg
                     self.get_logger().info(
                         f"[SLAM] odom={self.odom_msgs/dur:4.1f}Hz cloud={self.cloud_msgs/dur:4.1f}Hz | "
+                        f"raw=({self.raw_radar_pos[0]:+.2f},{self.raw_radar_pos[1]:+.2f},{self.raw_radar_pos[2]:+.2f})m "
+                        f"rpy=({rr:+.1f},{rp:+.1f},{ry:+.1f})deg | "
                         f"base=({self.robot_pos[0]:+.2f},{self.robot_pos[1]:+.2f},{self.robot_pos[2]:+.2f})m "
-                        f"yaw={math.degrees(self.robot_yaw):+5.1f}deg | dist_origin={d0:.2f}m | {h_str}"
+                        f"yaw={math.degrees(self.robot_yaw):+5.1f}deg | d0={d0:.2f}m | {c_str} | {h_str}"
                     )
                 self.tick_cnt += 1
                 return
