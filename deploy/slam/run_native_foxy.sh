@@ -7,6 +7,7 @@
 #   bash deploy/slam/run_native_foxy.sh build_cyclonedds <dir-with-cyclonedds-and-rmw_cyclonedds>
 #   bash deploy/slam/run_native_foxy.sh build <path-to-point_lio_ros2-src>
 #   bash deploy/slam/run_native_foxy.sh probe_ros2
+#   bash deploy/slam/run_native_foxy.sh diag_frames
 #   bash deploy/slam/run_native_foxy.sh slam_only
 #   bash deploy/slam/run_native_foxy.sh full_nav [conservative|standard|aggressive]
 set -euo pipefail
@@ -322,15 +323,23 @@ rclpy.shutdown()
 PY
     ;;
 
+  diag_frames)
+    _setup_ros2_env
+    echo "[DIAG_FRAMES] Launching 31 s factory-mcf L1 IMU/LiDAR frame & timestamp calibrator (iface=${GO2_IFACE})..."
+    /usr/bin/python3 "${REPO_ROOT}/deploy/slam/diag_l1_frames.py" "$@"
+    ;;
+
   slam_only)
     _setup_ros2_env
-    echo "[SLAM_ONLY] Launching native Foxy Point-LIO + upright Go2 base monitor (iface=${GO2_IFACE})..."
+    # Keep cores 0-1 dedicated for 50 Hz go2_proof_deploy.py + lowstate DDS; pin SLAM to cores 2-3!
+    export OMP_NUM_THREADS=2
+    echo "[SLAM_ONLY] Launching native Foxy Point-LIO + upright Go2 base monitor (iface=${GO2_IFACE}, cores=2-3)..."
     LIO_BIN="$(ros2 pkg prefix point_lio)/lib/point_lio/pointlio_mapping"
     if [ ! -x "${LIO_BIN}" ]; then
       echo "[ERR] Missing pointlio_mapping binary at ${LIO_BIN}" >&2
       exit 1
     fi
-    "${LIO_BIN}" --ros-args \
+    taskset -c 2,3 nice -n 5 "${LIO_BIN}" --ros-args \
       --params-file "${REPO_ROOT}/deploy/slam/go2_l1_pointlio.yaml" \
       -p use_imu_as_input:=false \
       -p prop_at_freq_of_imu:=true \
@@ -356,20 +365,21 @@ PY
     }
     trap _cleanup_lio EXIT INT TERM
     sleep 1.0
-    /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --slam_only "$@"
+    taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --slam_only "$@"
     ;;
 
   full_nav)
     PROFILE="${1:-conservative}"
     shift || true
     _setup_ros2_env
-    echo "[FULL_NAV] Launching native Foxy Point-LIO + ParkourNavNode (profile=${PROFILE}, iface=${GO2_IFACE})..."
+    export OMP_NUM_THREADS=2
+    echo "[FULL_NAV] Launching native Foxy Point-LIO + ParkourNavNode (profile=${PROFILE}, iface=${GO2_IFACE}, cores=2-3)..."
     LIO_BIN="$(ros2 pkg prefix point_lio)/lib/point_lio/pointlio_mapping"
     if [ ! -x "${LIO_BIN}" ]; then
       echo "[ERR] Missing pointlio_mapping binary at ${LIO_BIN}" >&2
       exit 1
     fi
-    "${LIO_BIN}" --ros-args \
+    taskset -c 2,3 nice -n 5 "${LIO_BIN}" --ros-args \
       --params-file "${REPO_ROOT}/deploy/slam/go2_l1_pointlio.yaml" \
       -p use_imu_as_input:=false \
       -p prop_at_freq_of_imu:=true \
@@ -395,11 +405,11 @@ PY
     }
     trap _cleanup_lio EXIT INT TERM
     sleep 1.0
-    /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --profile "${PROFILE}" "$@"
+    taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --profile "${PROFILE}" "$@"
     ;;
 
   *)
-    echo "Unknown mode: ${MODE}. Use check | build_cyclonedds <dir> | build <src> | probe_ros2 | slam_only | full_nav" >&2
+    echo "Unknown mode: ${MODE}. Use check | build_cyclonedds <dir> | build <src> | probe_ros2 | diag_frames | slam_only | full_nav" >&2
     exit 2
     ;;
 esac

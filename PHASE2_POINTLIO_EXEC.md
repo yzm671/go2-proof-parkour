@@ -1214,4 +1214,77 @@ git commit -m "docs(slam): record Phase 2 walk-loop and Phase 0 takeover results
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 11. 第十一步：31 秒原厂 `mcf` 零风险 L1 坐标系/时间戳精密标定（彻底定位 10.2 `Point-LIO` 转弯发散根因）
+
+> **第 10 节核心复盘**：
+> 1. **Phase 0（10.3）实机实际上已完全通过！** 长按 `A` 切入 `AUTO` (`0.25 m/s`)、按 `Y` 瞬时 `manual_override`、断流在 **`300.0 ms` 精确触发看门狗** 并在 `160 ms` 内平滑线性减速至 `0.000`（`459.9 ms` 归零是设计好的抗前扑减速斜坡，非故障），连续运行 `231.18 s`、`max_lowstate_age_ms = 3.2 ms`、`0` 误触发！
+> 2. **10.2 的 2 个根因已精确定位**：
+>    - **CPU 争抢导致 `max_lowstate_age_ms = 18.8 ms`**（单独跑运控仅 `3.2 ms`）：原因在于 `Point-LIO` 以 `250 Hz` 发布里程计且未绑核，与 50 Hz 运控争抢 4 核 Jetson Orin NX。本次已在 `go2_l1_pointlio.yaml` 将 `publish_odometry_without_downsample` 改为 `false`（15 Hz 扫描同步发布，降载 `>60%`），并在 `run_native_foxy.sh` 中对 SLAM 启用 `OMP_NUM_THREADS=2` + `taskset -c 2,3 nice -n 5`，把核心 `0–1` 留给运控。
+>    - **`Point-LIO` 转弯发散的几何铁证**：10.2 中站立与直行均稳如磐石（零漂移），但物理站起 `+0.20 m` 时 `Point-LIO` 测得 `Δraw = (+0.06, -0.09, -0.19) m`（**Z 轴反向且带斜角**），直行约 `1.4 m` 测得 `Δraw = (+0.75, -1.12, +0.51) m`，右转 `-90°` 时测得 `yaw = +86.4°`（**偏航反向**）且 `pitch` 暴涨 `+31.5°` 触发未补偿重力积分发散。这直接证明 **`/utlidar/cloud`（原始倒置倾斜半球扫描）与 `/utlidar/imu`（静止 `acc_z=+9.81`）之间存在严重的坐标系/外参或符号不一致**（`extrinsic_R = I` 不成立！）。
+> 3. **本节目标（31 秒、全程在原厂 `mcf` 下运行、无需释放运控、零摔倒风险、无需重新编译）**：
+>    使用新增的 `deploy/slam/diag_l1_frames.py` 在原厂 `mcf` 下同步采集 `/utlidar/imu`（`acc` + `gyr` + `quat`）、`/utlidar/cloud`（含单点 `time` 与 `ring` 范围及时间戳差）以及原厂 `/utlidar/robot_odom`，一次性算清：
+>    - `/utlidar/imu` 的 `gyr` 与 `acc` 各自精确的物理 `UP / FORWARD / LEFT` 轴方向与正负号；
+>    - `/utlidar/cloud` 与 `/utlidar/imu` 之间精确的 `extrinsic_R`；
+>    - `point.time` 单位与 `cloud_hdr - imu_hdr` 时间同步偏移。
+
+### 11.1 在 WSL 上拉取最新 `feat/parkour-nav` 并仅拷贝 3 个小文件到 Jetson（无需重新编译）
+
+```bash
+# 在 WSL 电脑上执行
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+git log -n 2 --oneline
+
+# 仅拷贝 3 个更新/新增文件到 Jetson
+scp deploy/slam/diag_l1_frames.py <JETSON>:<JETSON_REPO>/deploy/slam/diag_l1_frames.py
+scp deploy/slam/go2_l1_pointlio.yaml <JETSON>:<JETSON_REPO>/deploy/slam/go2_l1_pointlio.yaml
+scp deploy/slam/run_native_foxy.sh <JETSON>:<JETSON_REPO>/deploy/slam/run_native_foxy.sh
+
+# 权限与离线自检（应输出 DIAG_L1_FRAMES SELF-TEST (2/2): PASS）
+ssh <JETSON> "cd <JETSON_REPO> && chmod +x deploy/slam/run_native_foxy.sh deploy/slam/diag_l1_frames.py && /usr/bin/python3 deploy/slam/diag_l1_frames.py --self_test"
+```
+
+### 11.2 在原厂 `mcf` 模式下运行 31 秒 `diag_frames`（**不要**释放 `mcf`，全程用原厂遥控器 + 最后手抬狗头）
+
+1. 确认 Go2 处于**原厂 `mcf` 模式**且**趴在室内平地上**（前方 `1.5–3 m` 最好有墙面或家具作为点云参照，不需大场地，原地即可完成）。
+2. 在 Jetson 上运行：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh diag_frames 2>&1 | tee /tmp/diag_l1_frames.log
+   ```
+3. 严格按终端实时倒计时提示执行 5 个简单动作（全程 31 秒）：
+   - **`0–4 s` (`S0_LIE_STILL`)**：保持趴地完全静止。
+   - **`4–11 s` (`S1_STAND_UP`)**：用**原厂遥控器**按 `L2+A` 让 Go2 站起并原地静站。
+   - **`11–19 s` (`S2_TURN_RIGHT_90`)**：用**原厂遥控器**让 Go2 **原地向右（顺时针 CW）转约 `90°`** 后停稳。
+   - **`19–24 s` (`S3_LIE_DOWN`)**：用**原厂遥控器**按 `L2+A` 让 Go2 趴回平地。
+   - **`24–31 s` (`S4_LIFT_NOSE_UP_20`)**：**用手轻轻抬起狗头前端（让机身明显抬头约 `20°`）保持约 `3 秒`**，然后平稳放回地面。
+4. 31 秒结束后脚本自动打印完整的 `[DIAG_L1 SUMMARY REPORT]` 并退出（同时把原始数据保存在机载 `/tmp/go2_l1_diag.npz`，暂勿删除，后续可做离线验证）。
+
+### 11.3 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+> 脱敏要求：严禁出现任何局域网 IP、用户名、密码或本机私有路径（用 `<HOME>` / `<JETSON>` 代替）；`/tmp/go2_l1_diag.npz` 留在机载本地即可，**不要**把 `.npz` 二进制提交到 Git 仓库。
+
+- **11.1 同步 3 文件 & `diag_l1_frames.py --self_test`**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 输出摘要：
+- **11.2 31 秒 `diag_frames` 实测汇总输出（请将 `[DIAG_L1 SUMMARY REPORT]` 起至末尾完整粘贴，脱敏路径）**：
+  ```text
+  (请粘贴 /tmp/diag_l1_frames.log 中的完整 [DIAG_L1 SUMMARY REPORT])
+  ```
+- **现场动作确认**：
+  - `S1` 原厂站起是否正常：`[ ] 是 / [ ] 否`
+  - `S2` 原地右转约 `90°` 实际方向与大致角度：
+  - `S4` 手抬狗头约 `20°` 保持约 `3 s` 是否完成：`[ ] 是 / [ ] 否`
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record Go2 L1 IMU/LiDAR frame calibration diagnostics (Section 11)"
+git push origin feat/parkour-nav
+```
+
+
 

@@ -51,7 +51,7 @@
                           0.0, 0.0, 1.0]
 
         odometry:
-            publish_odometry_without_downsample: true
+            publish_odometry_without_downsample: false  # 15 Hz scan-rate odom cuts ROS 2/Python CPU load >60% for lowstate!
 
         publish:
             path_en: true
