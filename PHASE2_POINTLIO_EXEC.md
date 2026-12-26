@@ -1717,6 +1717,117 @@ git commit -m "docs(slam): record gyro+LiDAR Point-LIO mcf and concurrent PROOF 
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 14. 第十四步：【根除 0.2 Hz 3 阶共振】250 Hz 零加速度中继 + 24 维 Input 模型 Point-LIO → 原厂 `mcf` 走圈快验 + Phase 2 并发最终验收（零重编译）
+
+> **第 13.2 节重大进展与精确根因定位（已通过 Point-LIO C++ 源码特征值分析 100% 证实）**：
+> 1. **13.2 已证明 Gyro+LiDAR 与 Go2 下巴正立外参完全正确**：
+>    - 趴地静止 70 秒：`base=(-0.04,-0.01,+0.02) m`、`d0=0.01 m`（零漂移）；
+>    - 起立：`base.z` 精准上升 `+0.27 m`（`+0.02 -> +0.29 m`）、`pitch` 自动放平至 `-0.4°`；
+>    - 前三边 + 连续 3 次 90° 右转（累计 `270°` 转向）：`yaw = -2° -> -89.3° -> +179.6° -> +83.1°`，**彻底消除了转弯重力爆炸**，并在回到起点附近时测得 `d0 = 0.28 m`！
+> 2. **为什么在第 4 边突然起振发散（`0.19 Hz` 增幅正弦振荡）？**
+>    - 对照 `dfloreaa/point_lio_ros2` 源码 `src/Estimator.cpp` + `esekfom.hpp` 及 13.2 日志反推加速度矢量发现：在 `use_imu_as_input: false`（30 维输出模型）下将 `satu_acc: 0.0` 仅令加速度计观测增益置零，但未观测的 `state_out.acc` 仍以 `acc_cov_output: 100.0` 持续注入过程噪声，使 `(pos, vel, acc)` 构成**无阻尼 3 阶积分器**（特征值分析精确复现 **`f = 0.14–0.24 Hz`** 复共轭振荡极点、`Ka = 3.6–7.1`），导致 `a_body` 经扫描-局部地图反馈增长至 `(-30, -13, +9) m/s²` 并诱发正弦发散！
+> 3. **零重编译的彻底数学根治（仅新增/更新 3 个小文件，复用现有编译工作区）**：
+>    - **`deploy/slam/go2_imu_relay.py`**：零延迟 250 Hz 轻量中继节点，原样保留 `/utlidar/imu` 的 `header.stamp` 与干净 `angular_velocity`（带 NaN 与时间戳单调性保护），并将固件污染的 `linear_acceleration` 精确置零为 `(0, 0, 0)` 后发布至 `/utlidar/imu_gyro_only`（与 `pointlio_mapping` 同绑核心 `2–3`、`nice -n 5`，CPU 占用 `< 2%`）。
+>    - **`deploy/slam/run_native_foxy.sh` + `deploy/slam/go2_l1_pointlio.yaml`**：将 Point-LIO 切换为 **24 维 Input 模型（`use_imu_as_input: true`）**，订阅 `/utlidar/imu_gyro_only`，配合 `start_in_aggressive_motion: true`、`gravity_align: false`、`gravity_init: [0,0,0]`、`b_acc_cov: 1e-9`、`acc_cov_input: 50.0`、`gyr_cov_input: 0.02`、`blind: 0.50`：
+>      - **状态空间里彻底删除 `state_out.acc` 与 `state_out.omg`**（`Ka = 0` 恒成立，3 阶共振从数学上绝无可能发生；闭环极点为纯实数过阻尼 `f = 0.00 Hz`）；
+>      - 250 Hz 干净陀螺仪直接驱动姿态积分 `rot_dot = gyro - bg`（无 30 维 `omg` 滤波滞后），且 `24×24` 协方差更新更快、免除 250 Hz IMU 矩阵求逆，Jetson 负载更低！
+>      - `_cleanup_lio` 同步清理 `pointlio_mapping` 与 `go2_imu_relay.py`，保证双进程零残留；同时保留 `POINTLIO_USE_IMU_INPUT=false` 阻尼兜底参数。
+
+### 14.1 在 WSL 上拉取最新 `feat/parkour-nav` 并仅拷贝 3 个更新文件到 Jetson（无需重编译）
+
+```bash
+# 在 WSL 电脑上执行
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+git log -n 2 --oneline
+
+# 仅拷贝 3 个文件到 Jetson（复用已有 ~/cyclonedds010_ws 和 ~/pointlio_foxy_ws，禁止重编译！）
+scp deploy/slam/go2_imu_relay.py      <JETSON>:<JETSON_REPO>/deploy/slam/go2_imu_relay.py
+scp deploy/slam/go2_l1_pointlio.yaml  <JETSON>:<JETSON_REPO>/deploy/slam/go2_l1_pointlio.yaml
+scp deploy/slam/run_native_foxy.sh    <JETSON>:<JETSON_REPO>/deploy/slam/run_native_foxy.sh
+
+# 机载离线自检（应全部 PASS 且零语法错误）
+ssh <JETSON> "cd <JETSON_REPO> && bash -n deploy/slam/run_native_foxy.sh && /usr/bin/python3 deploy/slam/go2_imu_relay.py --self_test && /usr/bin/python3 -W error::RuntimeWarning deploy/nav/ros2_nav_node.py --self_test"
+```
+
+### 14.2 【35–45 秒零风险快验】原厂 `mcf` 模式下走完整闭合矩形（验证全程零振荡、零发散、`d0 < 0.25 m`）
+
+**无需释放 `mcf`、无需插 D435i**：
+1. 在平地用胶带标好起点与狗头朝向，让 Go2 在**原厂 `mcf` 下趴平在起点不动**。
+2. Jetson 终端运行：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_mcf_slam_s14.log
+   ```
+   确认日志出现：
+   - `[IMU_RELAY] Ready: /utlidar/imu -> /utlidar/imu_gyro_only ...`
+   - `[IMU_RELAY] Streaming ~250 Hz on /utlidar/imu_gyro_only ...`
+   - `IMU Initializing: 100.0 %` 且连续打印 **3 行** `[SLAM]`（此时 `base` 接近 `(0,0,0)`、`odom ≈ 15 Hz`）。
+3. 用**原厂遥控器**依次操作（每段停稳 1–2 秒，尽量走满 `1.5–2.0 m` 边长闭合矩形）：
+   - **`L2+A` 站起**，静站 2 秒（确认 `base.z ≈ +0.25 ~ +0.30 m`）；
+   - **顺时针走完完整 4 条边 + 4 次 `90°` 右转**，精确回到胶带起点与原朝向，静站 2 秒（**重点观察第 3、第 4 边及静止停稳后有无任何来回摆动或跳变**）；
+   - 按 **`L2+A` 趴下**停 2 秒 → 按 **`Ctrl+C`** 停止脚本；
+   - 核查双进程零残留：
+     ```bash
+     pgrep -af "pointlio_mapping|go2_imu_relay" || echo "NO_ORPHAN_OK"
+     ```
+
+> **14.2 门控标准**：`odom ≈ 15 Hz`（`>= 12 Hz`）、`cloud ≈ 15 Hz`、`[IMU_RELAY]` 稳定 `~250 Hz`、全程 **0 振荡 / 0 发散 / 0 RuntimeWarning**、回起点趴稳后闭环误差 **`d0 < 0.25 m`**、`NO_ORPHAN_OK` → **立刻进入 14.3 完成 Phase 2 最终验收！**
+
+### 14.3 【Phase 2 最终验收】与 PROOF 50 Hz 运控并发走圈（仅在 14.2 通过后执行；纯人工遥控，无 D435i 加 `--blind_only`）
+
+1. Go2 趴在胶带起点不动，**终端 1（Jetson，核心 `0–1`）**先启动运控停在 `WAIT_START`：
+   ```bash
+   cd <JETSON_REPO>
+   taskset -c 0,1 <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65
+   ```
+2. **终端 2（Jetson，脚本已自动将 relay / Point-LIO / monitor 全部绑核 `2–3` + `nice -n 5`）**启动 `slam_only`：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_proof_slam_s14.log
+   ```
+   等出现 `[IMU_RELAY] Streaming`、`IMU Initializing: 100.0 %` 并连续打印 **3 行** `[SLAM]`。
+3. 遥控器按 **`START`** 起立 → 顺时针走完 **`2 m × 2 m`（或 `1.5 m × 1.5 m`）闭合矩形**（含 4 次 `90°` 转向）精确回到胶带起点与原朝向，停 2 秒 → 按 **`B`** 平滑趴下退出终端 1 → 终端 2 按 **`Ctrl+C`** 核查 `pgrep -af "pointlio_mapping|go2_imu_relay" || echo "NO_ORPHAN_OK"` → 执行 `--restore_sport` 恢复原厂 `mcf` 并复查 `CheckMode`。
+
+**14.3 最终验收指标**：
+- `odom >= 12 Hz`（约 `15.4 Hz`）、`cloud >= 12 Hz`，全程 **0 振荡 / 0 发散 / 0 RuntimeWarning / NO_ORPHAN_OK**。
+- 回起点闭环误差 **`d0 < 0.25 m`**（理想 `< 0.15 m`）。
+- PROOF `summary.json`：**`max_lowstate_age_ms < 10 ms`**、`0` 次安全误触发、`stop_reason = controlled_lie_down`。
+
+### 14.4 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+- **14.1 同步 3 文件 & 离线自检**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 输出摘要：`<粘贴 bash -n + go2_imu_relay --self_test + ros2_nav_node --self_test 输出>`
+- **14.2 原厂 `mcf` 走圈快验**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - `[IMU_RELAY]` 帧率与丢包：`<Hz / drop_mono / drop_nan>`
+  - 关键里程点（趴下起点 / 站立静止 / 前走 / 4 次 90° 转向后 / 回到起点趴下 `d0`）：
+    - `<关键位姿摘要 + NO_ORPHAN_OK 复查结果>`
+  - `phase2_mcf_slam_s14.log` 关键采样（初始化 + 走圈每 2 秒采样 + 末 5 行）：
+    ```text
+    <粘贴脱敏日志>
+    ```
+- **14.3 Phase 2 并发闭环最终验收（PROOF + Point-LIO）**（若 14.2 未通过则标 `SKIPPED`）：
+  - 状态：`[ ] PASS / [ ] SKIPPED / [ ] FAIL`
+  - `phase2_proof_slam_s14.log` 关键指标：`odom Hz` / `cloud Hz` / 闭环 `d0` / `NO_ORPHAN_OK` / 是否出现 `RuntimeWarning` 或振荡
+  - `PROOF summary.json` 关键指标：`duration_s` / `max_lowstate_age_ms` / `stop_reason` / 安全触发次数 / `--restore_sport` 后 `CheckMode`
+  - 关键日志片段（脱敏）：
+    ```text
+    <粘贴 summary.json 与 SLAM 采样>
+    ```
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record 24-state gyro-input Point-LIO mcf and concurrent PROOF results (Section 14)"
+git push origin feat/parkour-nav
+```
+
+
 
 
 

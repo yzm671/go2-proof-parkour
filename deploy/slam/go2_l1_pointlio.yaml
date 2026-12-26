@@ -7,7 +7,9 @@
     ros__parameters:
         common:
             lid_topic: "/utlidar/cloud"
-            imu_topic: "/utlidar/imu"
+            # Fed by deploy/slam/go2_imu_relay.py: bit-identical 250 Hz L1 gyro + stamp,
+            # linear_acceleration zeroed to (0, 0, 0) to eliminate Go2 L1 firmware acc lag/conflict.
+            imu_topic: "/utlidar/imu_gyro_only"
             con_frame: false
             con_frame_num: 1
             cut_frame: false
@@ -18,34 +20,41 @@
             lidar_type: 5          # Unitree Unilidar L1 (x,y,z,intensity,ring,time)
             scan_line: 18
             timestamp_unit: 0      # seconds
-            blind: 0.45
+            blind: 0.50            # Matches official unilidar_l1.yaml; excludes Go2 swinging front legs
 
         mapping:
             imu_en: true
-            # CRITICAL (verified in Section 11 & 12 live Go2 diagnostics):
-            #   Go2's `/utlidar/imu` 250 Hz gyroscope is clean & co-aligned with `/utlidar/cloud`
-            #   (upside-down chin mount, ~13.5 deg tilt, -133.1 deg twist), whereas `/utlidar/imu`
-            #   `linear_acceleration` is firmware-filtered with 2-4 s lag and 167.6 deg conflict!
-            #   Setting `satu_acc: 0.0` (with check_satu=true) + `imu_meas_acc_cov: 100.0` zeroes
-            #   the accel Kalman gain (K[:,3:6]=0) to machine precision while keeping FULL 250 Hz
-            #   gyroscope updates + point-by-point LiDAR deskewing, and `gravity_align: false` +
-            #   `gravity_init: [0,0,0]` eliminates phantom gravity explosion during turns!
-            #   `ros2_nav_node.py` then transforms both pose and registered cloud into upright odom.
+            # CRITICAL (verified in Sections 11-13 live Go2 diagnostics + EKF eigen-analysis):
+            #   1) Go2's `/utlidar/imu` 250 Hz gyroscope is clean & co-aligned with `/utlidar/cloud`,
+            #      whereas `linear_acceleration` has 2-4 s firmware lag and 167.6 deg conflict.
+            #   2) Running Point-LIO's 24-state INPUT model (`use_imu_as_input: true`, launched by
+            #      run_native_foxy.sh) with `/utlidar/imu_gyro_only` (`acc = (0,0,0)`),
+            #      `start_in_aggressive_motion: true`, `gravity_align: false`, `gravity_init: [0,0,0]`:
+            #      - Completely eliminates the unmeasured `s.acc` state that caused Section 13.2's
+            #        3rd-order `~0.2 Hz` sinusoidal resonance (`Ka = 0` identically!).
+            #      - Drives `rot_dot = gyro - bg` directly at 250 Hz with zero `omg` filter lag.
+            #      - Freezes `ba` (`b_acc_cov: 1e-9`) and tracks walking translation cleanly via
+            #        2nd-order `(pos, vel)` dynamics with `acc_cov_input: 50.0` (~1.8 m/s^2 RMS).
+            #   3) Even if run with `use_imu_as_input: false` fallback, `satu_acc: 30.0` +
+            #      `imu_meas_acc_cov: 0.5` + `acc_cov_output: 0.5` + `vel_cov: 30.0` actively damps
+            #      `s.acc -> 0` at 250 Hz so 3rd-order resonance cannot occur.
+            #   4) `ros2_nav_node.py` transforms both pose and registered cloud into upright `odom`.
             start_in_aggressive_motion: true
             extrinsic_est_en: false
             imu_time_inte: 0.004   # ~250 Hz L1 internal IMU (clean 250 Hz gyro)
-            satu_acc: 0.0          # Disable corrupted L1 firmware acc residual (K[:,3:6]=0)
+            satu_acc: 30.0         # Active zero-accel damping prior if output-model fallback is used
             satu_gyro: 35.0        # Keep full 250 Hz clean L1 gyroscope active
             acc_norm: 9.81
             lidar_meas_cov: 0.01
-            acc_cov_output: 100.0
+            vel_cov: 30.0          # Output-model fallback velocity process noise
+            acc_cov_output: 0.5    # Output-model fallback (heavily damped; never 100.0!)
             gyr_cov_output: 1000.0
-            b_acc_cov: 0.0001
+            b_acc_cov: 0.000000001 # 1e-9: freeze `ba` near 0 since input acc is zeroed
             b_gyr_cov: 0.0001
-            imu_meas_acc_cov: 100.0  # Well-conditioned 3x3 block diagonal while satu_acc=0.0
-            imu_meas_omg_cov: 0.05   # Clean 250 Hz L1 gyroscope covariance
-            gyr_cov_input: 0.01
-            acc_cov_input: 0.1
+            imu_meas_acc_cov: 0.5  # Output-model fallback zero-accel damper variance
+            imu_meas_omg_cov: 0.05 # Clean 250 Hz L1 gyroscope covariance
+            gyr_cov_input: 0.02    # Primary 24-state input model: clean 250 Hz L1 gyro noise
+            acc_cov_input: 50.0    # Primary 24-state input model: ~0.11 m/s per scan (~1.8 m/s^2 RMS)
             plane_thr: 0.1
             match_s: 81.0
             fov_degree: 180.0

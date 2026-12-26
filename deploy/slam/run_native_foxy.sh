@@ -333,15 +333,39 @@ PY
     _setup_ros2_env
     # Keep cores 0-1 dedicated for 50 Hz go2_proof_deploy.py + lowstate DDS; pin SLAM to cores 2-3!
     export OMP_NUM_THREADS=2
-    echo "[SLAM_ONLY] Launching native Foxy Point-LIO + upright Go2 base monitor (iface=${GO2_IFACE}, cores=2-3)..."
+    USE_IMU_INPUT="${POINTLIO_USE_IMU_INPUT:-true}"
+    echo "[SLAM_ONLY] Launching gyro-only IMU relay + native Foxy Point-LIO (use_imu_as_input=${USE_IMU_INPUT}) + upright Go2 base monitor (iface=${GO2_IFACE}, cores=2-3)..."
     LIO_BIN="$(ros2 pkg prefix point_lio)/lib/point_lio/pointlio_mapping"
     if [ ! -x "${LIO_BIN}" ]; then
       echo "[ERR] Missing pointlio_mapping binary at ${LIO_BIN}" >&2
       exit 1
     fi
+    PID_RELAY=""
+    PID_LIO=""
+    _cleanup_lio() {
+      [ -n "${PID_LIO}" ] && kill -TERM "${PID_LIO}" 2>/dev/null || true
+      [ -n "${PID_RELAY}" ] && kill -TERM "${PID_RELAY}" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        local alive=0
+        if [ -n "${PID_LIO}" ] && kill -0 "${PID_LIO}" 2>/dev/null; then alive=1; fi
+        if [ -n "${PID_RELAY}" ] && kill -0 "${PID_RELAY}" 2>/dev/null; then alive=1; fi
+        [ "${alive}" -eq 0 ] && return 0
+        sleep 0.2
+      done
+      [ -n "${PID_LIO}" ] && kill -KILL "${PID_LIO}" 2>/dev/null || true
+      [ -n "${PID_RELAY}" ] && kill -KILL "${PID_RELAY}" 2>/dev/null || true
+    }
+    trap _cleanup_lio EXIT INT TERM
+    taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/slam/go2_imu_relay.py" &
+    PID_RELAY=$!
+    sleep 0.5
+    if ! kill -0 "${PID_RELAY}" 2>/dev/null; then
+      echo "[ERR] go2_imu_relay.py exited prematurely" >&2
+      exit 1
+    fi
     taskset -c 2,3 nice -n 5 "${LIO_BIN}" --ros-args \
       --params-file "${REPO_ROOT}/deploy/slam/go2_l1_pointlio.yaml" \
-      -p use_imu_as_input:=false \
+      -p use_imu_as_input:="${USE_IMU_INPUT}" \
       -p prop_at_freq_of_imu:=true \
       -p check_satu:=true \
       -p init_map_size:=10 \
@@ -355,15 +379,6 @@ PY
       -p odom_header_frame_id:=odom \
       -p odom_child_frame_id:=utlidar_lidar &
     PID_LIO=$!
-    _cleanup_lio() {
-      kill -TERM "${PID_LIO}" 2>/dev/null || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "${PID_LIO}" 2>/dev/null || return 0
-        sleep 0.2
-      done
-      kill -KILL "${PID_LIO}" 2>/dev/null || true
-    }
-    trap _cleanup_lio EXIT INT TERM
     sleep 1.0
     taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --slam_only "$@"
     ;;
@@ -373,15 +388,39 @@ PY
     shift || true
     _setup_ros2_env
     export OMP_NUM_THREADS=2
-    echo "[FULL_NAV] Launching native Foxy Point-LIO + ParkourNavNode (profile=${PROFILE}, iface=${GO2_IFACE}, cores=2-3)..."
+    USE_IMU_INPUT="${POINTLIO_USE_IMU_INPUT:-true}"
+    echo "[FULL_NAV] Launching gyro-only IMU relay + native Foxy Point-LIO (use_imu_as_input=${USE_IMU_INPUT}) + ParkourNavNode (profile=${PROFILE}, iface=${GO2_IFACE}, cores=2-3)..."
     LIO_BIN="$(ros2 pkg prefix point_lio)/lib/point_lio/pointlio_mapping"
     if [ ! -x "${LIO_BIN}" ]; then
       echo "[ERR] Missing pointlio_mapping binary at ${LIO_BIN}" >&2
       exit 1
     fi
+    PID_RELAY=""
+    PID_LIO=""
+    _cleanup_lio() {
+      [ -n "${PID_LIO}" ] && kill -TERM "${PID_LIO}" 2>/dev/null || true
+      [ -n "${PID_RELAY}" ] && kill -TERM "${PID_RELAY}" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        local alive=0
+        if [ -n "${PID_LIO}" ] && kill -0 "${PID_LIO}" 2>/dev/null; then alive=1; fi
+        if [ -n "${PID_RELAY}" ] && kill -0 "${PID_RELAY}" 2>/dev/null; then alive=1; fi
+        [ "${alive}" -eq 0 ] && return 0
+        sleep 0.2
+      done
+      [ -n "${PID_LIO}" ] && kill -KILL "${PID_LIO}" 2>/dev/null || true
+      [ -n "${PID_RELAY}" ] && kill -KILL "${PID_RELAY}" 2>/dev/null || true
+    }
+    trap _cleanup_lio EXIT INT TERM
+    taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/slam/go2_imu_relay.py" &
+    PID_RELAY=$!
+    sleep 0.5
+    if ! kill -0 "${PID_RELAY}" 2>/dev/null; then
+      echo "[ERR] go2_imu_relay.py exited prematurely" >&2
+      exit 1
+    fi
     taskset -c 2,3 nice -n 5 "${LIO_BIN}" --ros-args \
       --params-file "${REPO_ROOT}/deploy/slam/go2_l1_pointlio.yaml" \
-      -p use_imu_as_input:=false \
+      -p use_imu_as_input:="${USE_IMU_INPUT}" \
       -p prop_at_freq_of_imu:=true \
       -p check_satu:=true \
       -p init_map_size:=10 \
@@ -395,15 +434,6 @@ PY
       -p odom_header_frame_id:=odom \
       -p odom_child_frame_id:=utlidar_lidar &
     PID_LIO=$!
-    _cleanup_lio() {
-      kill -TERM "${PID_LIO}" 2>/dev/null || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "${PID_LIO}" 2>/dev/null || return 0
-        sleep 0.2
-      done
-      kill -KILL "${PID_LIO}" 2>/dev/null || true
-    }
-    trap _cleanup_lio EXIT INT TERM
     sleep 1.0
     taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --profile "${PROFILE}" "$@"
     ;;
