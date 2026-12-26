@@ -20,7 +20,7 @@
             lidar_type: 5          # Unitree Unilidar L1 (x,y,z,intensity,ring,time)
             scan_line: 18
             timestamp_unit: 0      # seconds
-            blind: 0.50            # Matches official unilidar_l1.yaml; excludes Go2 swinging front legs
+            blind: 0.35            # Retains near-floor constraints when crouched flat while still clearing chin/legs
 
         mapping:
             imu_en: true
@@ -54,7 +54,7 @@
             imu_meas_acc_cov: 0.5  # Output-model fallback zero-accel damper variance
             imu_meas_omg_cov: 0.05 # Clean 250 Hz L1 gyroscope covariance
             gyr_cov_input: 0.02    # Primary 24-state input model: clean 250 Hz L1 gyro noise
-            acc_cov_input: 50.0    # Primary 24-state input model: ~0.11 m/s per scan (~1.8 m/s^2 RMS)
+            acc_cov_input: 25.0    # Primary 24-state input model: ~0.08 m/s per scan (~1.25 m/s^2 RMS); limits vel spikes under occlusion
             plane_thr: 0.1
             match_s: 81.0
             fov_degree: 180.0

@@ -262,6 +262,81 @@ def unpack_pointcloud2_xyz(msg) -> np.ndarray:
     return np.column_stack((arr["x"], arr["y"], arr["z"])).astype(np.float32)
 
 
+def summarize_raw_cloud_stats(msg, blind_m: float = 0.35) -> tuple[int, int, float]:
+    """Lightweight (<0.05 ms) raw `/utlidar/cloud` health probe: (n_total, n_gt_blind, max_pt_time_s)."""
+    n_pts = int(msg.width) * int(msg.height)
+    if n_pts == 0 or not msg.data:
+        return 0, 0, 0.0
+
+    offsets = {}
+    for f in msg.fields:
+        if f.name in ("x", "y", "z", "time"):
+            offsets[f.name] = int(f.offset)
+    if not all(k in offsets for k in ("x", "y", "z")):
+        return n_pts, 0, 0.0
+
+    names = ["x", "y", "z"]
+    fmts = ["<f4", "<f4", "<f4"]
+    offs = [offsets["x"], offsets["y"], offsets["z"]]
+    has_t = "time" in offsets
+    if has_t:
+        names.append("time")
+        fmts.append("<f4")
+        offs.append(offsets["time"])
+    dt = np.dtype({"names": names, "formats": fmts, "offsets": offs, "itemsize": int(msg.point_step)})
+    arr = np.frombuffer(bytes(msg.data), dtype=dt, count=n_pts)
+    r2 = arr["x"] * arr["x"] + arr["y"] * arr["y"] + arr["z"] * arr["z"]
+    n_gt = int(np.count_nonzero(np.isfinite(r2) & (r2 > (blind_m * blind_m))))
+    tmax = 0.0
+    if has_t:
+        tv = arr["time"]
+        fin = tv[np.isfinite(tv)]
+        if fin.size > 0:
+            tmax = float(np.max(fin))
+    return n_pts, n_gt, tmax
+
+
+class SlamHealthGuard:
+    """Detect SLAM stalls (>0.5 s) or teleport jumps (>0.8 m/scan) and block autonomous cmd_vel."""
+
+    def __init__(self, stale_timeout_s: float = 0.50, max_jump_m: float = 0.80) -> None:
+        self.stale_timeout_s = float(stale_timeout_s)
+        self.max_jump_m = float(max_jump_m)
+        self.last_odom_mono: float = 0.0
+        self.last_pos: np.ndarray | None = None
+        self.fault_latched: bool = False
+        self.fault_reason: str = ""
+        self.last_step_jump_m: float = 0.0
+
+    def update(self, pos_xyz: np.ndarray, now_mono: float) -> tuple[bool, str]:
+        p = np.asarray(pos_xyz, dtype=np.float64).reshape(3)
+        if not np.all(np.isfinite(p)):
+            self.fault_latched = True
+            self.fault_reason = "nonfinite_pose"
+            return False, self.fault_reason
+        if self.last_pos is not None:
+            jump = float(np.linalg.norm(p - self.last_pos))
+            self.last_step_jump_m = jump
+            if jump > self.max_jump_m:
+                self.fault_latched = True
+                self.fault_reason = f"pose_jump({jump:.2f}m>{self.max_jump_m:.2f}m)"
+        self.last_pos = p.copy()
+        self.last_odom_mono = float(now_mono)
+        if self.fault_latched:
+            return False, self.fault_reason
+        return True, ""
+
+    def check_fresh(self, now_mono: float) -> tuple[bool, str]:
+        if self.fault_latched:
+            return False, self.fault_reason
+        if self.last_odom_mono <= 0.0:
+            return False, "no_odom_yet"
+        age = float(now_mono) - self.last_odom_mono
+        if age > self.stale_timeout_s:
+            return False, f"odom_stale({age * 1000.0:.0f}ms)"
+        return True, ""
+
+
 def quat_to_yaw(x: float, y: float, z: float, w: float) -> float:
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
@@ -320,7 +395,20 @@ def run_offline_self_test() -> None:
     # Case 6: Passthrough (apply_go2_extrinsic=False)
     pb6, _, yaw6 = radar_pose_to_base_pose(np.array([1.2, -0.4, 0.25]), (0.0, 0.0, 0.0, 1.0), apply_go2_extrinsic=False)
     assert np.allclose(pb6, [1.2, -0.4, 0.25], atol=1e-5) and abs(yaw6) < 1e-5
-    print("ROS2_NAV_NODE EXTRINSIC SELF-TEST (6/6): PASS")
+
+    # Case 7: SlamHealthGuard normal updates + stale odom timeout
+    guard = SlamHealthGuard(stale_timeout_s=0.50, max_jump_m=0.80)
+    ok_a, _ = guard.update(np.array([0.0, 0.0, 0.28]), 10.00)
+    ok_b, _ = guard.update(np.array([0.05, 0.0, 0.28]), 10.07)
+    ok_fresh, _ = guard.check_fresh(10.20)
+    ok_stale, r_stale = guard.check_fresh(10.70)
+    assert ok_a and ok_b and ok_fresh and (not ok_stale) and ("odom_stale" in r_stale), (ok_a, ok_b, ok_fresh, ok_stale, r_stale)
+
+    # Case 8: SlamHealthGuard single-step teleport jump latches fault permanently
+    ok_jump, r_jump = guard.update(np.array([0.05, 0.0, 4.20]), 11.00)
+    ok_after, r_after = guard.check_fresh(11.05)
+    assert (not ok_jump) and ("pose_jump" in r_jump) and (not ok_after) and ("pose_jump" in r_after), (ok_jump, r_jump, ok_after)
+    print("ROS2_NAV_NODE EXTRINSIC & HEALTH SELF-TEST (8/8): PASS")
 
 
 def main():
@@ -329,6 +417,7 @@ def main():
     p.add_argument("--profile", type=str, default="conservative", choices=["conservative", "standard", "aggressive"])
     p.add_argument("--odom_topic", type=str, default="/aft_mapped_to_init", help="Point-LIO odometry topic.")
     p.add_argument("--cloud_topic", type=str, default="/cloud_registered", help="Point-LIO registered 3D cloud topic.")
+    p.add_argument("--raw_cloud_topic", type=str, default="/utlidar/cloud", help="Raw L1 cloud topic for 1s health diagnostics (empty to disable).")
     p.add_argument("--goal_topic", type=str, default="/goal_pose", help="Target goal PoseStamped topic.")
     p.add_argument(
         "--radar_xyz",
@@ -426,7 +515,17 @@ def main():
             self.has_odom = False
             self.odom_msgs = 0
             self.cloud_msgs = 0
+            self.raw_cloud_msgs = 0
+            self.raw_cloud_last_pts = 0
+            self.raw_cloud_last_gt = 0
+            self.raw_cloud_last_tmax = 0.0
             self.t_start = time.monotonic()
+            self._win_t = self.t_start
+            self._win_odom = 0
+            self._win_cloud = 0
+            self._win_raw_cloud = 0
+            self.slam_guard = SlamHealthGuard(stale_timeout_s=0.50, max_jump_m=0.80)
+            self._last_fault_log_t = 0.0
 
             self.goal_xy = None
             self.goal_yaw = None
@@ -444,10 +543,12 @@ def main():
             self.rx_sock.bind(("127.0.0.1", int(args.nav_rx_port)))
             self.rx_sock.setblocking(False)
 
-            # Use BEST_EFFORT so we seamlessly receive both RELIABLE (Point-LIO) & BEST_EFFORT publishers
-            sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
+            # Use BEST_EFFORT depth=20 so we seamlessly receive both RELIABLE & BEST_EFFORT without burst drops
+            sensor_qos = QoSProfile(depth=20, reliability=ReliabilityPolicy.BEST_EFFORT)
             self.create_subscription(Odometry, args.odom_topic, self._on_odom, sensor_qos)
             self.create_subscription(PointCloud2, args.cloud_topic, self._on_cloud, sensor_qos)
+            if str(args.raw_cloud_topic).strip():
+                self.create_subscription(PointCloud2, str(args.raw_cloud_topic).strip(), self._on_raw_cloud, sensor_qos)
             self.create_subscription(PoseStamped, args.goal_topic, self._on_goal, 10)
 
             self.pub_base_odom = self.create_publisher(Odometry, "/nav/base_odom", 10)
@@ -485,6 +586,12 @@ def main():
             self.robot_quat = qb
             self.robot_rpy_deg = _rot_to_rpy_deg(_quat_xyzw_to_rot(*qb))
             self.robot_yaw = yaw
+            ok_g, g_reason = self.slam_guard.update(pb, time.monotonic())
+            if not ok_g:
+                now_m = time.monotonic()
+                if now_m - self._last_fault_log_t > 1.0:
+                    self._last_fault_log_t = now_m
+                    self.get_logger().error(f"[SLAM_FAULT] {g_reason} -> blocking autonomous nav cmd_vel!")
             if not self.has_odom:
                 self.init_pos = pb.copy()
                 self.mapper.reset((float(pb[0]), float(pb[1])))
@@ -521,6 +628,13 @@ def main():
             self.cloud_msgs += 1
             pts_lio = unpack_pointcloud2_xyz(msg)
             self.latest_cloud = transform_cloud_to_world(pts_lio, self.r_world_lio, self.t_world_lio)
+
+        def _on_raw_cloud(self, msg: PointCloud2) -> None:
+            self.raw_cloud_msgs += 1
+            n_tot, n_gt, tmax = summarize_raw_cloud_stats(msg, blind_m=0.35)
+            self.raw_cloud_last_pts = n_tot
+            self.raw_cloud_last_gt = n_gt
+            self.raw_cloud_last_tmax = tmax
 
         def _on_goal(self, msg: PoseStamped) -> None:
             p_ = msg.pose.position
@@ -621,7 +735,17 @@ def main():
                 if self.tick_cnt % 5 == 0:
                     self._publish_viz(local_tmap, None, None)
                 if self.slam_only and self.tick_cnt % 15 == 0:
-                    dur = max(time.monotonic() - self.t_start, 1e-3)
+                    now_m = time.monotonic()
+                    dur = max(now_m - self.t_start, 1e-3)
+                    w_dt = max(now_m - self._win_t, 1e-3)
+                    odom_1s = (self.odom_msgs - self._win_odom) / w_dt
+                    cloud_1s = (self.cloud_msgs - self._win_cloud) / w_dt
+                    raw_c_1s = (self.raw_cloud_msgs - self._win_raw_cloud) / w_dt
+                    self._win_t = now_m
+                    self._win_odom = self.odom_msgs
+                    self._win_cloud = self.cloud_msgs
+                    self._win_raw_cloud = self.raw_cloud_msgs
+                    age_ms = (now_m - self.slam_guard.last_odom_mono) * 1000.0 if self.slam_guard.last_odom_mono > 0.0 else 9999.0
                     d0 = float(np.linalg.norm(self.robot_pos - self.init_pos)) if self.init_pos is not None else 0.0
                     valid_h = l_grid.height[l_grid.hits > 0]
                     if valid_h.size > 10:
@@ -645,12 +769,24 @@ def main():
                     rr, rp, ry = self.raw_radar_rpy_deg
                     br, bp, by = self.robot_rpy_deg
                     self.get_logger().info(
-                        f"[SLAM] odom={self.odom_msgs/dur:4.1f}Hz cloud={self.cloud_msgs/dur:4.1f}Hz | "
+                        f"[SLAM] odom={self.odom_msgs/dur:4.1f}/{odom_1s:4.1f}Hz cloud={self.cloud_msgs/dur:4.1f}/{cloud_1s:4.1f}Hz "
+                        f"raw_c={raw_c_1s:4.1f}Hz(N={self.raw_cloud_last_pts},gt={self.raw_cloud_last_gt},tm={self.raw_cloud_last_tmax:.3f}s) "
+                        f"age={age_ms:4.0f}ms | "
                         f"raw=({self.raw_radar_pos[0]:+.2f},{self.raw_radar_pos[1]:+.2f},{self.raw_radar_pos[2]:+.2f})m "
                         f"raw_rpy=({rr:+.1f},{rp:+.1f},{ry:+.1f}) | "
                         f"base=({self.robot_pos[0]:+.2f},{self.robot_pos[1]:+.2f},{self.robot_pos[2]:+.2f})m "
                         f"rpy=({br:+.1f},{bp:+.1f},{by:+.1f})deg | d0={d0:.2f}m | {c_str} | {h_str}"
                     )
+                self.tick_cnt += 1
+                return
+
+            now_m = time.monotonic()
+            slam_ok, slam_reason = self.slam_guard.check_fresh(now_m)
+            if not slam_ok:
+                self._send_cmd(False, np.zeros(3, dtype=np.float32))
+                if now_m - self._last_fault_log_t > 1.0:
+                    self._last_fault_log_t = now_m
+                    self.get_logger().error(f"[SLAM_FAULT] {slam_reason} -> holding zero cmd_vel!")
                 self.tick_cnt += 1
                 return
 

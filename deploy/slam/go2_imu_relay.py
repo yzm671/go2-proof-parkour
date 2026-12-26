@@ -99,6 +99,8 @@ def run_relay(in_topic: str, out_topic: str) -> int:
             )
             self._stats = RelayStats()
             self._t0 = time.monotonic()
+            self._last_rx_mono = 0.0
+            self._max_gap_ms = 0.0
             self._announced_stream = False
             self._pub = self.create_publisher(Imu, out_topic, qos)
             self._sub = self.create_subscription(Imu, in_topic, self._on_imu, qos)
@@ -107,6 +109,17 @@ def run_relay(in_topic: str, out_topic: str) -> int:
             )
 
         def _on_imu(self, msg: Imu) -> None:
+            now_m = time.monotonic()
+            if self._last_rx_mono > 0.0:
+                gap_ms = (now_m - self._last_rx_mono) * 1000.0
+                if gap_ms > self._max_gap_ms:
+                    self._max_gap_ms = gap_ms
+                if gap_ms > 80.0:
+                    self.get_logger().warn(
+                        f"[IMU_RELAY][GAP] raw {in_topic} wall-clock gap={gap_ms:.1f}ms (fwd={self._stats.forwarded})"
+                    )
+            self._last_rx_mono = now_m
+
             stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
             ok, gyr, acc = sanitize_imu_sample(
                 stamp_ns,

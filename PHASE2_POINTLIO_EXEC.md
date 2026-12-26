@@ -2275,6 +2275,110 @@ git commit -m "docs(slam): record 24-state gyro-input Point-LIO mcf and concurre
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 15. 第十五步：【锁定趴下后 6–7 秒冻结跳变根因 + Phase 2 纯手动最终收口】15 秒静止退出诊断 + 实时 1 s 传感监测 + `SlamHealthGuard` 安全联锁（零重编译）
+
+> **第 14 节四轮实机走圈已证明核心 SLAM 与并发架构彻底成功**：
+> - **14.2 原厂 `mcf` 走圈（244 s）**：4 边 + 4 次 90° 右转，`d0 = 0.13 m`、`odom = cloud = 15.4 Hz`、`relay = 248.89 Hz (1992/1992 零丢包)`，**0 振荡 / 0 发散 -> PASS**！
+> - **14.3 首轮并发 PROOF 50 Hz + Point-LIO（209 s）**：`d0 = 0.11 m`、`max_lowstate_age_ms = 8.3 ms`、0 安全误触发、0 振荡 -> **全部量化指标 PASS**！
+> - **14.3 两次纯手动补测**：走圈全程 4 边 + 4×90° 转向均 100% 稳定，回起点趴下瞬间均精准落至 **`d0 = 0.15 m`**、`max_lowstate_age_ms = 6.4 / 9.8 ms`！
+>
+> **但两次补测共同暴露了一个极有价值的边界异常（必须查清并在 Phase 3 前加锁！）**：
+> - 两次补测均在 `go2_proof_deploy.py` 写完 `summary.json` 退出后的 **`0.65–1.15 s`**，出现 `pointlio_mapping` 连续 **`6.5–7.5 s`** 零新消息输出（累计均值仅微降 `15.4 → 14.4 Hz`，极易被掩盖），随后恢复时将停顿前的垂直速度积分 `Δz ≈ v_z × 7 s` 产生 **`+5.44 m` / `+3.78 m`** 垂直跳变！
+> - 本次仅更新 3 个小文件（**零重编译**）：
+>   1. **`deploy/nav/ros2_nav_node.py`**：`[SLAM]` 每秒新增**瞬时 1 s 帧率**（`odom=avg/1s`, `cloud=avg/1s`）、**原始 `/utlidar/cloud` 旁路探针**（`raw_c=1s_Hz(N=总点,gt=大于blind点数,tm=最大点时间)`）与 `age=XXms`，1 秒定位停顿源头是原始雷达中断、近场遮挡还是时间异常；并正式内置 Phase 3 必需的 **`SlamHealthGuard`**（`odom` 停顿 `> 0.50 s` 或单步跳变 `> 0.80 m` 立即锁死 `nav_active=False, cmd_vel=0`，离线自检扩展至 `8/8 PASS`）。
+>   2. **`deploy/slam/go2_imu_relay.py`**：新增 `/utlidar/imu` 实时墙钟断流告警（`gap > 80 ms` 立刻打印 `[IMU_RELAY][GAP]`）。
+>   3. **`deploy/slam/go2_l1_pointlio.yaml`**：将 `blind` 由 `0.50 m` 调优至 **`0.35 m`**（趴地时保留近距地面约束，防止近地失锁），并将 `acc_cov_input` 调优至 **`25.0`**（降低短时遮挡下的垂直速度尖峰）。
+
+### 15.1 在 WSL 上拉取最新 `feat/parkour-nav` 并仅拷贝 3 个更新文件到 Jetson（无需重编译）
+
+```bash
+# 在 WSL 电脑上执行
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+git log -n 2 --oneline
+
+# 仅拷贝 3 个文件到 Jetson（复用已有编译工作区，不要重编译！）
+scp deploy/slam/go2_imu_relay.py      <JETSON>:<JETSON_REPO>/deploy/slam/go2_imu_relay.py
+scp deploy/slam/go2_l1_pointlio.yaml  <JETSON>:<JETSON_REPO>/deploy/slam/go2_l1_pointlio.yaml
+scp deploy/nav/ros2_nav_node.py       <JETSON>:<JETSON_REPO>/deploy/nav/ros2_nav_node.py
+
+# 机载离线自检（应输出 GO2_IMU_RELAY 4/4 PASS + ROS2_NAV_NODE 8/8 PASS）
+ssh <JETSON> "cd <JETSON_REPO> && /usr/bin/python3 deploy/slam/go2_imu_relay.py --self_test && /usr/bin/python3 -W error::RuntimeWarning deploy/nav/ros2_nav_node.py --self_test"
+```
+
+### 15.2 【15 秒零行走静止退出诊断】100% 区分“PROOF 进程退出致 DDS 冻结” vs “趴地近场遮挡”
+
+**全程狗趴在平地不动，不要起立，周围人员保持距狗头 `> 0.8 m` 无任何遮挡**：
+1. **终端 1（Jetson，核 `0–1`）**启动 `go2_proof_deploy.py` 停在 `WAIT_START`（**不要按 `START`**）：
+   ```bash
+   cd <JETSON_REPO>
+   taskset -c 0,1 <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65
+   ```
+2. **终端 2（Jetson，核 `2–3`）**启动 `slam_only`：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_exit_diag_s15.log
+   ```
+   等待连续打印 **5 行** `[SLAM]`（确认 `odom_1s ≈ 15 Hz`, `raw_c ≈ 15 Hz`, `age < 150 ms`）。
+3. **只给终端 1 发送 `Ctrl+C`** 让 `go2_proof_deploy.py` 正常退出（打印 `[EXIT] Sending passive damping...` 并写完 `summary.json`）；**终端 2 保持继续运行 15 秒**，全程无人靠近狗头！
+4. 15 秒后给终端 2 发送 `Ctrl+C`，核查 `NO_ORPHAN_OK`。
+   - **判定**：
+     - 若退出后 15 秒内 `odom_1s` / `raw_c` 始终保持 `~15 Hz`、`age < 150 ms`、`d0 < 0.05 m`、无 `[IMU_RELAY][GAP]` → **100% 证实 `go2_proof_deploy.py` 退出不会导致 DDS 冻结，14.3 补测仅为趴地近场遮挡所致** → 立刻进入 **15.3**！
+     - 若退出后 15 秒内再次出现 `odom_1s = 0.0 Hz`（停顿 > 1 s）→ **直接看同一秒日志里的 `raw_c`、`gt`、`tm`、`[IMU_RELAY][GAP]` 即可瞬间锁定真凶**，此时先暂停 15.3，恢复 `mcf` 并回填日志！
+
+### 15.3 【Phase 2 纯手动并发最终收口】（15.2 确认退出零冻结后执行；全程纯人工 `MAN`，勿按 `A`！）
+
+> **场地与操作确认**：室内场地受限时，**`1.0–1.5 m` 边长闭合矩形（完整 4 边 + 4 次 90° 右转）即视为满足 Phase 2 室内闭环验收标准**。操作要点：
+> - 全程纯手动遥杆控制，**不要按遥控器 `A` 键**；
+> - 走圈与按 `B` 趴下后 **5 秒内**，操作员与周围物体请保持距狗头 L1 雷达 **`> 0.6 m`** 无遮挡；
+> - 按 `B` 趴稳且终端 1 退出后，再观察终端 2 连续稳定打印 **3–5 行** `[SLAM]`（约 5 秒）即可按 `Ctrl+C` 结束，随后核查 `NO_ORPHAN_OK` 并 `--restore_sport` 恢复 `mcf`！
+
+1. **终端 1（核 `0–1`）**：
+   ```bash
+   cd <JETSON_REPO>
+   taskset -c 0,1 <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65
+   ```
+2. **终端 2（核 `2–3`）**：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_proof_slam_s15.log
+   ```
+3. 验收标准（全项满足即宣告 **Phase 2 正式结项**，下一轮即可安装 D435i 进入 **Phase 3 实机自主跑酷导航**！）：
+   - 全程 `MAN`（`auto_engaged = 0`）、`stop_reason = controlled_lie_down`、`max_lowstate_age_ms < 10 ms`、0 安全误触发；
+   - 全程 `odom_1s` / `cloud_1s` / `raw_c` 均稳定约 `15 Hz`（**0 冻结 / 0 `[SLAM_FAULT]` / 0 `[IMU_RELAY][GAP]` / 0 RuntimeWarning**）；
+   - 完整 4 边 + 4 次 90° 右转回起点趴稳后（终端 1 退出后再稳定 3–5 秒）**`d0 < 0.25 m`**，`NO_ORPHAN_OK`，`--restore_sport` 后 `CheckMode: mcf`。
+
+### 15.4 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+- **15.1 同步 3 文件 & 离线自检**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 输出摘要：`<粘贴 go2_imu_relay 4/4 + ros2_nav_node 8/8 自检输出>`
+- **15.2 15 秒静止退出诊断（零行走）**：
+  - 状态：`[ ] PASS (退出后 15 s 零冻结) / [ ] FREEZE_REPRODUCED (已捕获根因指标)`
+  - 关键观测：退出前后 `odom_1s`、`raw_c`、`gt`、`tm`、`age`、是否出现 `[IMU_RELAY][GAP]` 或 `[SLAM_FAULT]`
+  - `phase2_exit_diag_s15.log` 退出前后 15 秒逐秒采样：
+    ```text
+    <粘贴脱敏日志>
+    ```
+- **15.3 Phase 2 纯手动并发最终验收**（若 15.2 复现冻结则标 `SKIPPED`）：
+  - 状态：`[ ] PASS / [ ] SKIPPED / [ ] FAIL`
+  - 核心指标：`walk_elapsed_s` / `max_lowstate_age_ms` / `auto_engaged=0` / `d0`（趴下及退出后 5 s）/ `odom_1s` & `raw_c` / `[SLAM_FAULT]` 次数 / `NO_ORPHAN_OK` / `CheckMode: mcf`
+  - `summary.json` 与 `phase2_proof_slam_s15.log` 关键采样（脱敏）：
+    ```text
+    <粘贴脱敏记录>
+    ```
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record Section 15 exit diagnostic and clean manual Phase 2 final acceptance"
+git push origin feat/parkour-nav
+```
+
+
 
 
 
