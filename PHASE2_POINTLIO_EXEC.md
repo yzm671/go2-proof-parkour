@@ -1268,16 +1268,34 @@ ssh <JETSON> "cd <JETSON_REPO> && chmod +x deploy/slam/run_native_foxy.sh deploy
 > 脱敏要求：严禁出现任何局域网 IP、用户名、密码或本机私有路径（用 `<HOME>` / `<JETSON>` 代替）；`/tmp/go2_l1_diag.npz` 留在机载本地即可，**不要**把 `.npz` 二进制提交到 Git 仓库。
 
 - **11.1 同步 3 文件 & `diag_l1_frames.py --self_test`**：
-  - 状态：`[ ] PASS / [ ] FAIL`
-  - 输出摘要：
+  - 状态：`[x] PASS / [ ] FAIL`
+  - 输出摘要：`DIAG_L1_FRAMES SELF-TEST (2/2): PASS`
+  - 基于 `4fd0503`，仅同步 `diag_l1_frames.py`、`go2_l1_pointlio.yaml` 和 `run_native_foxy.sh`，机载文件校验一致。全程保留原厂控制，采集前后 `CheckMode` 均为 `mcf`。未重编译，未启动 PROOF 运控或 Point-LIO。原始 NPZ 已在机载端验证可读，仅保存在机载本地。
 - **11.2 31 秒 `diag_frames` 实测汇总输出（请将 `[DIAG_L1 SUMMARY REPORT]` 起至末尾完整粘贴，脱敏路径）**：
   ```text
-  (请粘贴 /tmp/diag_l1_frames.log 中的完整 [DIAG_L1 SUMMARY REPORT])
+  ================ [DIAG_L1 SUMMARY REPORT] ================
+  [COUNTS] imu=7723 (249.1Hz) | cloud=477 (15.4Hz) | robot_odom=4635 (149.5Hz)
+  [TIMESTAMPS] cloud_hdr - imu_hdr: med=-0.0662s, range=[-0.0691, -0.0553]s | point.time: min=0.000000, med=0.031080, max=0.062368 | ring=[1,1] | pts/scan=4126
+  [IMU_S0_FLAT] acc=(+0.026,+0.158,+9.777) |acc|=9.779 | gyr_bias=(-0.0129,-0.0138,-0.0011) rad/s | quat_norm=0.998 rpy=(-126.4,+0.9,-0.5)deg
+  [S0_LIE_STILL] int_gyr=(  +1.2,  +0.7,  +0.1)deg | to_peak=( +2.3, +1.5, +0.2)deg | acc_end=(-0.08,+0.39,+9.75) | acc_peak=(+0.18,-0.02,+7.15) | robot_odom_end=(-1.04,+0.21,+0.32)m dpos=(-0.00,+0.00,+0.27)m rpy_end=(-0.2,-1.4,+87.4)deg dyaw=+0.2deg
+      cloud_sectors: +X:z50=+0.44(n=1041) +Y:z50=+0.15(n=73) -X:z50=+0.25(n=505) -Y:z50=+0.67(n=163)
+  [S1_STAND_UP] int_gyr=(  +7.6,  +6.9,  -3.1)deg | to_peak=( +5.5, +3.9, +0.4)deg | acc_end=(-0.34,+0.24,+9.77) | acc_peak=(-1.02,+0.32,+9.75) | robot_odom_end=(-1.05,+0.21,+0.31)m dpos=(-0.01,+0.01,-0.01)m rpy_end=(-2.6,-0.9,+90.6)deg dyaw=+3.2deg
+      cloud_sectors: +X:z50=+0.70(n=166) +Y:z50=+0.20(n=371) -X:z50=+0.12(n=12) -Y:z50=+0.44(n=1048)
+  [S2_TURN_RIGHT_90] int_gyr=(  -7.6, +25.3,+112.0)deg | to_peak=( -8.4,+21.6,+87.3)deg | acc_end=(-0.40,+0.13,+9.69) | acc_peak=(-1.34,+1.83,+9.81) | robot_odom_end=(-1.00,+0.24,+0.31)m dpos=(+0.04,+0.03,-0.00)m rpy_end=(-1.3,+0.8,-20.7)deg dyaw=-111.3deg
+      cloud_sectors: +X:z50=+0.39(n=464) +Y:z50=+0.15(n=242) -X:z50=+0.15(n=225) -Y:z50=+0.47(n=857)
+  [S3_LIE_DOWN] int_gyr=(  +9.1,  +5.4,  +1.2)deg | to_peak=( +4.1, +2.6, +0.3)deg | acc_end=(-0.67,-0.26,+9.92) | acc_peak=(-0.85,+0.25,+9.52) | robot_odom_end=(-1.02,+0.26,+0.31)m dpos=(-0.02,+0.02,-0.00)m rpy_end=(-0.9,-2.2,-21.1)deg dyaw=-0.4deg
+      cloud_sectors: +X:z50=+0.42(n=243) +Y:z50=+0.18(n=402) -X:z50=+0.36(n=281) -Y:z50=+0.49(n=950)
+  [S4_LIFT_NOSE_UP_20] int_gyr=( +12.0,  +6.7,  +1.5)deg | to_peak=( +4.6, +2.5, +1.0)deg | acc_end=(+0.15,+0.01,+9.78) | acc_peak=(-0.22,-1.10,+9.31) | robot_odom_end=(-1.00,+0.24,+0.05)m dpos=(+0.02,-0.02,-0.26)m rpy_end=(-0.2,-6.1,-21.7)deg dyaw=-0.5deg
+      cloud_sectors: (at peak t=25.9s) +X:z50=+0.27(n=191) +Y:n=0 -X:n=0 -Y:z50=+0.37(n=248)
+  [CROSSCHECK_GYR_VS_ACC] turn_angle=115.1deg | u_UP_from_right_turn_gyr=(+0.066,-0.220,-0.973) | u_acc_flat=(+0.003,+0.016,+1.000) | angle(u_UP_gyr, u_acc)=167.6deg (0deg=aligned+Z_up, 180deg=acc_sign_inverted!)
+  [CROSSCHECK_NOSE_UP] peak_acc=(-0.22,-1.10,+9.31) | delta_acc_nose_up=(-0.25,-1.26,-0.46) m/s^2
+  [SAVED] Raw diagnostic dump saved locally to <JETSON>/go2_l1_diag.npz
   ```
 - **现场动作确认**：
-  - `S1` 原厂站起是否正常：`[ ] 是 / [ ] 否`
-  - `S2` 原地右转约 `90°` 实际方向与大致角度：
-  - `S4` 手抬狗头约 `20°` 保持约 `3 s` 是否完成：`[ ] 是 / [ ] 否`
+  - `S1` 原厂站起是否正常：`[x] 是 / [ ] 否`。现场确认正常站起和趴下。实际起立早于 S1，里程计高度在 S0 内由约 0.05 m 升至 0.32 m。脚本用于估计陀螺仪零偏的 0.5–3.5 s 区间包含起立动作。
+  - `S2` 原地右转实际方向与大致角度：现场目测顺时针约 110°。原厂里程计 `dyaw=−111.3°`，L1 陀螺仪 Z 轴积分为 `+112.0°`，符号相反。报告中的 `115.1°` 是三轴积分向量的模。
+  - `S4` 手抬狗头约 `20°` 保持约 `3 s` 是否完成：`[ ] 是 / [x] 否`。本轮未手抬，遥控趴下动作延续到 S4，约第 26 秒后保持趴稳。`S4_LIFT_NOSE_UP_20` 是脚本预设时段名，`CROSSCHECK_NOSE_UP` 不可用作抬头标定。
+  - 由于零偏估计时段包含运动，且缺少独立的抬头测量，本轮保留原始诊断结果，未据此确定或写入外参。
 
 回填完成后执行：
 ```bash
