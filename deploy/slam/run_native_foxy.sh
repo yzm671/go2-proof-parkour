@@ -10,6 +10,7 @@
 #   bash deploy/slam/run_native_foxy.sh diag_frames
 #   bash deploy/slam/run_native_foxy.sh slam_only
 #   bash deploy/slam/run_native_foxy.sh full_nav [conservative|standard|aggressive]
+#   bash deploy/slam/run_native_foxy.sh send_goal --rel_x 1.2 --rel_y 0.0
 set -euo pipefail
 
 # CRITICAL: Strip any active Python .venv so system /opt/ros/foxy + /usr/bin/python3 works cleanly!
@@ -438,8 +439,13 @@ PY
     taskset -c 2,3 nice -n 5 /usr/bin/python3 "${REPO_ROOT}/deploy/nav/ros2_nav_node.py" --profile "${PROFILE}" "$@"
     ;;
 
+  send_goal)
+    _setup_ros2_env
+    /usr/bin/python3 "${REPO_ROOT}/deploy/nav/send_goal.py" "$@"
+    ;;
+
   *)
-    echo "Unknown mode: ${MODE}. Use check | build_cyclonedds <dir> | build <src> | probe_ros2 | diag_frames | slam_only | full_nav" >&2
+    echo "Unknown mode: ${MODE}. Use check | build_cyclonedds <dir> | build <src> | probe_ros2 | diag_frames | slam_only | full_nav | send_goal" >&2
     exit 2
     ;;
 esac

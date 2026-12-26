@@ -529,6 +529,7 @@ def main():
 
             self.goal_xy = None
             self.goal_yaw = None
+            self._goal_reached_announced = False
             self.latest_cloud = np.zeros((0, 3), dtype=np.float32)
             self.global_path = None
             self.gate_open = True
@@ -644,6 +645,7 @@ def main():
             q_ = msg.pose.orientation
             self.goal_xy = np.array([float(p_.x), float(p_.y)], dtype=np.float32)
             self.goal_yaw = quat_to_yaw(float(q_.x), float(q_.y), float(q_.z), float(q_.w))
+            self._goal_reached_announced = False
             self.global_path = None
             self.mppi.reset()
             self.get_logger().info(f"New goal received: ({p_.x:.2f}, {p_.y:.2f}), yaw={math.degrees(self.goal_yaw):.1f} deg")
@@ -785,6 +787,20 @@ def main():
                         f"base=({self.robot_pos[0]:+.2f},{self.robot_pos[1]:+.2f},{self.robot_pos[2]:+.2f})m "
                         f"rpy=({br:+.1f},{bp:+.1f},{by:+.1f})deg | d0={d0:.2f}m | {c_str} | {h_str}"
                     )
+                elif (not self.slam_only) and self.tick_cnt % 15 == 0:
+                    now_m = time.monotonic()
+                    w_dt = max(now_m - self._win_t, 1e-3)
+                    odom_1s = (self.odom_msgs - self._win_odom) / w_dt
+                    self._win_t = now_m
+                    self._win_odom = self.odom_msgs
+                    self._win_cloud = self.cloud_msgs
+                    age_ms = (now_m - self.slam_guard.last_odom_mono) * 1000.0 if self.slam_guard.last_odom_mono > 0.0 else 9999.0
+                    br, bp, by = self.robot_rpy_deg
+                    self.get_logger().info(
+                        f"[NAV_IDLE] waiting /goal_pose | odom_1s={odom_1s:4.1f}Hz age={age_ms:3.0f}ms | "
+                        f"base=({self.robot_pos[0]:+.2f},{self.robot_pos[1]:+.2f},{self.robot_pos[2]:+.2f})m "
+                        f"rpy=({br:+.1f},{bp:+.1f},{by:+.1f})deg | gate={'OPEN' if self.gate_open else 'CLOSED'}"
+                    )
                 self.tick_cnt += 1
                 return
 
@@ -815,6 +831,32 @@ def main():
                 goal_yaw=self.goal_yaw,
             )
             self._send_cmd(not mppi_out.goal_reached, mppi_out.cmd_vel)
+            if mppi_out.goal_reached and not self._goal_reached_announced:
+                self._goal_reached_announced = True
+                self.get_logger().info(
+                    f"[NAV] GOAL REACHED! pos=({self.robot_pos[0]:+.2f},{self.robot_pos[1]:+.2f})m "
+                    f"goal=({self.goal_xy[0]:+.2f},{self.goal_xy[1]:+.2f})m dist={mppi_out.dist_to_goal_m:.2f}m"
+                )
+
+            if self.tick_cnt % 15 == 0:
+                w_dt = max(now_m - self._win_t, 1e-3)
+                odom_1s = (self.odom_msgs - self._win_odom) / w_dt
+                self._win_t = now_m
+                self._win_odom = self.odom_msgs
+                self._win_cloud = self.cloud_msgs
+                age_ms = (now_m - self.slam_guard.last_odom_mono) * 1000.0 if self.slam_guard.last_odom_mono > 0.0 else 9999.0
+                n_step = int(np.count_nonzero(local_tmap.tier == TIER_LOW_STEP))
+                n_pk = int(np.count_nonzero((local_tmap.tier == TIER_MED_PARKOUR) | (local_tmap.tier == TIER_HIGH_PARKOUR)))
+                n_leth = int(np.count_nonzero(local_tmap.raw_lethal))
+                plen = int(self.global_path.shape[0]) if self.global_path is not None else 0
+                cv = mppi_out.cmd_vel
+                self.get_logger().info(
+                    f"[NAV] active={not mppi_out.goal_reached} gate={'OPEN' if self.gate_open else 'CLOSED'} | "
+                    f"pos=({self.robot_pos[0]:+.2f},{self.robot_pos[1]:+.2f},{self.robot_pos[2]:+.2f})m yaw={math.degrees(self.robot_yaw):+.1f}deg | "
+                    f"goal=({self.goal_xy[0]:+.2f},{self.goal_xy[1]:+.2f})m d={mppi_out.dist_to_goal_m:.2f}m | "
+                    f"cmd=({cv[0]:+.2f},{cv[1]:+.2f},{cv[2]:+.2f}) | path={plen} mppi={mppi_out.solve_ms:.1f}ms "
+                    f"odom_1s={odom_1s:4.1f}Hz age={age_ms:3.0f}ms | cells(s={n_step},pk={n_pk},L={n_leth})"
+                )
 
             if self.tick_cnt % 3 == 0:
                 self._publish_viz(local_tmap, self.global_path, mppi_out)
