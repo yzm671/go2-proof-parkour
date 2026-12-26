@@ -1382,12 +1382,58 @@ PY
 
 - **12.1 `analyze_l1_npz.py /tmp/go2_l1_diag.npz` 完整输出**：
   ```text
-  (请将 12.1 完整输出脱敏后粘贴于此)
+  -rw------- 1 <OWNER> <GROUP> 791K Dec 26 17:25 <JETSON>/go2_l1_diag.npz
+  === ANALYZE_L1_NPZ: imu=(7723, 12), odom=(4635, 8), t=[0.11,31.00]s ===
+
+  --- [1] 1-second motion profile (|gyr|, acc_mean, odom_z, odom_rpy) ---
+    t=[ 0, 2)s | acc=(+0.08,-0.02,+9.79) | gyr_mean=(+0.0102,-0.0005,+0.0002) std=0.0072 | odom_z=+0.050m rpy=( +0.0, -6.0, +87.1)deg
+    t=[ 2, 4)s | acc=(-0.08,+0.39,+9.75) | gyr_mean=(-0.0242,-0.0198,-0.0014) std=0.0643 | odom_z=+0.212m rpy=( -0.3, -3.5, +87.4)deg
+    t=[ 4, 6)s | acc=(-0.31,+0.56,+9.67) | gyr_mean=(+0.0091,+0.0013,+0.0005) std=0.0074 | odom_z=+0.323m rpy=( -0.3, -1.4, +87.4)deg
+    t=[ 6, 8)s | acc=(-0.64,+0.02,+9.76) | gyr_mean=(+0.0088,-0.0000,+0.0007) std=0.0078 | odom_z=+0.323m rpy=( -0.3, -1.3, +87.4)deg
+    t=[ 8,10)s | acc=(-0.42,+0.15,+9.78) | gyr_mean=(+0.0005,+0.0110,-0.0318) std=0.0534 | odom_z=+0.316m rpy=( -1.9, -1.1, +89.3)deg
+    t=[10,12)s | acc=(-0.22,+0.15,+9.78) | gyr_mean=(+0.0095,+0.0006,-0.0014) std=0.0076 | odom_z=+0.313m rpy=( -2.6, -0.9, +90.6)deg
+    t=[12,14)s | acc=(-0.05,+0.01,+9.81) | gyr_mean=(+0.0112,+0.0006,+0.0016) std=0.0079 | odom_z=+0.313m rpy=( -2.6, -0.9, +90.8)deg
+    t=[14,16)s | acc=(+0.17,+0.14,+9.83) | gyr_mean=(-0.0072,+0.0221,+0.1608) std=0.2476 | odom_z=+0.313m rpy=( -2.6, -0.9, +89.7)deg
+    t=[16,18)s | acc=(-0.90,+0.42,+9.55) | gyr_mean=(-0.1310,+0.1443,+0.8176) std=0.7890 | odom_z=+0.312m rpy=( -1.4, +0.5,  -3.8)deg
+    t=[18,20)s | acc=(-0.50,+0.08,+9.72) | gyr_mean=(+0.0099,+0.0006,+0.0010) std=0.0073 | odom_z=+0.309m rpy=( -1.3, +0.8, -20.7)deg
+    t=[20,22)s | acc=(-0.74,+0.01,+9.80) | gyr_mean=(+0.0096,+0.0005,+0.0003) std=0.0074 | odom_z=+0.309m rpy=( -1.3, +0.8, -20.7)deg
+    t=[22,24)s | acc=(-0.67,-0.26,+9.92) | gyr_mean=(+0.0337,+0.0129,+0.0067) std=0.0352 | odom_z=+0.317m rpy=( -0.8, -1.1, -20.9)deg
+    t=[24,26)s | acc=(-0.26,-0.99,+10.17) | gyr_mean=(+0.0370,+0.0122,+0.0078) std=0.0559 | odom_z=+0.170m rpy=( -0.6, -5.4, -21.7)deg
+    t=[26,28)s | acc=(-0.30,-1.05,+10.20) | gyr_mean=(+0.0092,-0.0004,+0.0005) std=0.0065 | odom_z=+0.051m rpy=( -0.2, -6.0, -21.7)deg
+    t=[28,30)s | acc=(+0.06,-0.19,+9.86) | gyr_mean=(+0.0096,-0.0005,+0.0004) std=0.0068 | odom_z=+0.051m rpy=( -0.2, -6.1, -21.7)deg
+    t=[30,32)s | acc=(+0.15,-0.00,+9.78) | gyr_mean=(+0.0099,+0.0001,+0.0000) std=0.0067 | odom_z=+0.051m rpy=( -0.2, -6.1, -21.7)deg
+
+  --- [2] Clean motionless windows ---
+    STAND_STILL(6.5..10.5s): gyr_bias=(+0.00459,+0.00554,-0.01579) std=(0.0274,0.0404,0.0418) | acc=(-0.493,+0.108,+9.775) |acc|=9.788 tilt=2.95deg
+        odom_rpy=(-1.3,-1.2,+88.8)deg | imu_q_as_xyzw=(-124.8,-3.0,+0.5)deg | imu_q_as_wxyz=(+0.5,+3.0,-55.2)deg
+    LIE_STILL(27.5..30.5s): gyr_bias=(+0.00951,-0.00054,+0.00031) std=(0.0055,0.0058,0.0032) | acc=(+0.017,-0.298,+9.896) |acc|=9.900 tilt=1.73deg
+        odom_rpy=(-0.2,-6.1,-21.7)deg | imu_q_as_xyzw=(+122.4,-1.2,-3.3)deg | imu_q_as_wxyz=(-3.3,+1.2,+57.6)deg
+    [CLEAN_BIAS_USED] (+0.00705, +0.00250, -0.00774) rad/s
+
+  --- [3] Clean right-turn (11.0..19.0 s) gyro vs robot_odom ---
+    odom_dyaw=-111.31deg | clean_int_gyr=(-16.69,+17.82,+115.05)deg (|g|=117.61deg)
+    u_UP_in_gyr=(+0.1419,-0.1515,-0.9782) | tilt_from_-Z=11.98deg | azimuth=-46.9deg
+    imu_q_xyzw: start=(-122.7, -2.7, 0.7) -> end=(123.3, -7.7, 2.1)
+    imu_q_wxyz: start=(0.7, 2.7, -57.3) -> end=(2.1, 7.7, 56.7)
+
+  --- [4] Vertical acceleration sign test (stand-up & lie-down) ---
+    STAND_UP(0..5s): max|vz_odom|=0.50 m/s, max|vz_imu|=0.52 m/s | corr=-0.370, ratio=-0.337 -> AMBIGUOUS
+    LIE_DOWN(22..28s): max|vz_odom|=0.16 m/s, max|vz_imu|=0.51 m/s | corr=-0.088, ratio=+0.819 -> AMBIGUOUS
+
+  --- [5] Pitch/Roll tilt sensitivity of acc (STAND_STILL vs LIE_STILL) ---
+    LIE - STAND: d_roll=+1.13deg, d_pitch=-4.88deg | d_acc=(+0.510,-0.406,+0.121) m/s^2
   ```
 - **12.2 释放 `mcf` 后 `/utlidar/robot_odom` 频率与恢复结果**：
   ```text
-  (请将 12.2 [RELEASED_HZ] 与 --restore_sport 输出脱敏后粘贴于此)
+  Release: (0, None)
+  After: (0, {'form': '0', 'name': ''})
+  [RELEASED_HZ] robot_odom=0.00Hz | imu=248.72Hz | cloud=15.48Hz
+  [MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+  [MSC] SelectMode('mcf') -> code=0
+  [MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
+  CheckMode: (0, {'form': '0', 'name': 'mcf'})
   ```
+  末行 `CheckMode` 为恢复后另行执行的只读核验。
 
 回填完成后执行：
 ```bash
