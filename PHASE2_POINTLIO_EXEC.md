@@ -1304,5 +1304,98 @@ git commit -m "docs(slam): record Go2 L1 IMU/LiDAR frame calibration diagnostics
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 12. 第十二步：【零运动 / 10 秒离线分析】直接解析机载 `/tmp/go2_l1_diag.npz` 锁定 `/utlidar/imu` 167.6° 冲突根因
+
+> **第 11 节已锁定核心异常（重大突破！）**：
+> 1. **时间戳与 `point.time` 100% 正常**：`point.time ∈ [0.000, 0.0624] s`（`timestamp_unit: 0` 秒级完全准确），`cloud_hdr - imu_hdr = -0.0662 s`（单帧扫描时长 `62.4 ms` + `3.8 ms` 传输延迟，完全同步）。
+> 2. **核心矛盾已抓现行（`167.6°` 反向冲突！）**：
+>    - 原地顺时针右转 `111.3°`（原厂 `/utlidar/robot_odom` 测得 `dyaw = -111.3°`）时，`/utlidar/imu` 陀螺仪 Z 轴积分为 **`+112.0°`（正号，完全反向！）**，算出的物理向上轴 `u_UP_from_gyr = (+0.066, -0.220, -0.973)` 指向 **`-Z`（说明陀螺仪 `+Z` 物理朝下，且与 `/utlidar/cloud` 一致）**；
+>    - 但同一时刻 `/utlidar/imu` 加速度计却输出 `acc ≈ (0, 0, +9.78)`（`+Z` 正值！），与 `u_UP_from_gyr` 夹角高达 **`167.6°`**（几乎 `180°` 反向！）——这就是 10.2 中 `Point-LIO` 转弯时重力投影完全错误并爆炸到 `8737 m` 的直接原因！
+> 3. **无需再动狗，直接利用刚采好的 `/tmp/go2_l1_diag.npz` 即可 100% 解算**：
+>    第 11 节数据里已经包含 `6.5–10.5 s`（完全静止站立）、`11–19 s`（纯净 `-111.3°` 右转）、`27.5–30.5 s`（完全静止趴地）以及两次垂直升降（`0–4 s` 站起 `+0.27 m`、`24–26 s` 趴下 `-0.26 m`）。本节用纯离线脚本 `deploy/slam/analyze_l1_npz.py` 1 秒算清：
+>    - 剔除 S0 起立污染后的**真实静止零偏**与纯净 `u_UP_in_gyr` 倾角/方位角；
+>    - 升降垂直速度 `vz_odom` 与 `∫(acc_z - g) dt` 的**一阶相关性**（直接判定 `acc` 是正常 `+f = a - g` 还是反向 `-f = g - a`！）；
+>    - `/utlidar/imu` 四元数 `(x,y,z,w)` 与 `(w,x,y,z)` 解码对比；
+>    - 顺带做一个 5 秒静止探测：确认释放 `mcf` 后 `/utlidar/robot_odom`（原厂 149.5 Hz 里程计）是否掉零。
+
+### 12.1 拷贝 1 个分析脚本并离线解析 `/tmp/go2_l1_diag.npz`（全程狗不动、无需遥控器）
+
+```bash
+# 1. 在 WSL 电脑上同步最新 feat/parkour-nav，仅拷贝 1 个离线分析脚本到 Jetson
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+scp deploy/slam/analyze_l1_npz.py <JETSON>:<JETSON_REPO>/deploy/slam/analyze_l1_npz.py
+
+# 2. 在 Jetson 上离线解析刚录好的 /tmp/go2_l1_diag.npz（全程 1 秒，不操作机器人）
+ssh <JETSON> "cd <JETSON_REPO> && /usr/bin/python3 deploy/slam/analyze_l1_npz.py --self_test >/dev/null && ls -lh /tmp/go2_l1_diag.npz && /usr/bin/python3 deploy/slam/analyze_l1_npz.py /tmp/go2_l1_diag.npz"
+```
+*(若机载重启导致 `/tmp/go2_l1_diag.npz` 丢失，可先按 11.2 重跑一次 31 秒 `diag_frames`，前 4 秒保持静止即可。)*
+
+### 12.2 【顺带 5 秒静止探测】释放 `mcf` 后 `/utlidar/robot_odom` 是否仍在线（趴地不动，测完立刻恢复 `mcf`）
+
+```bash
+ssh <JETSON> 'bash -lc "
+set -e
+cd <JETSON_REPO>
+<PROOF_VENV_PYTHON> -c \"
+import time
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+ChannelFactoryInitialize(0, \\\"eth10\\\")
+msc = MotionSwitcherClient(); msc.SetTimeout(5.0); msc.Init()
+print(\\\"Release:\\\", msc.ReleaseMode()); time.sleep(1.0); print(\\\"After:\\\", msc.CheckMode())
+\"
+unset VIRTUAL_ENV PYTHONHOME PYTHONPATH
+source /opt/ros/foxy/setup.bash
+source \$HOME/cyclonedds010_ws/install/setup.bash
+sed \"s/__GO2_IFACE__/eth10/g\" deploy/slam/cyclonedds_go2.xml.tmpl > /tmp/cyclonedds_go2_010.xml
+export CYCLONEDDS_URI=file:///tmp/cyclonedds_go2_010.xml ROS_DOMAIN_ID=0 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+/usr/bin/python3 - <<\"PY\"
+import time, rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu, PointCloud2
+rclpy.init()
+n = Node(\"probe_odom_rel\")
+q = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+c = {\"odom\": 0, \"imu\": 0, \"cloud\": 0}
+n.create_subscription(Odometry, \"/utlidar/robot_odom\", lambda m: c.__setitem__(\"odom\", c[\"odom\"]+1), q)
+n.create_subscription(Imu, \"/utlidar/imu\", lambda m: c.__setitem__(\"imu\", c[\"imu\"]+1), q)
+n.create_subscription(PointCloud2, \"/utlidar/cloud\", lambda m: c.__setitem__(\"cloud\", c[\"cloud\"]+1), q)
+t0 = time.monotonic()
+while time.monotonic() - t0 < 4.0:
+    rclpy.spin_once(n, timeout_sec=0.05)
+d = max(time.monotonic() - t0, 1e-3)
+ohz, ihz, chz = c[\"odom\"] / d, c[\"imu\"] / d, c[\"cloud\"] / d
+print(f\"[RELEASED_HZ] robot_odom={ohz:.2f}Hz | imu={ihz:.2f}Hz | cloud={chz:.2f}Hz\")
+n.destroy_node(); rclpy.shutdown()
+PY
+<PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --restore_sport
+"'
+```
+
+### 12.3 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+- **12.1 `analyze_l1_npz.py /tmp/go2_l1_diag.npz` 完整输出**：
+  ```text
+  (请将 12.1 完整输出脱敏后粘贴于此)
+  ```
+- **12.2 释放 `mcf` 后 `/utlidar/robot_odom` 频率与恢复结果**：
+  ```text
+  (请将 12.2 [RELEASED_HZ] 与 --restore_sport 输出脱敏后粘贴于此)
+  ```
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record offline NPZ IMU sign analysis and released robot_odom check (Section 12)"
+git push origin feat/parkour-nav
+```
+
+
 
 
