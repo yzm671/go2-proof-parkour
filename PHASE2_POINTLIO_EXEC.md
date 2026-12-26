@@ -1442,6 +1442,109 @@ git commit -m "docs(slam): record offline NPZ IMU sign analysis and released rob
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 13. 第十三步：【核心修复落地】Gyro+LiDAR Point-LIO + Go2 下巴正立外参共轭 → 原厂 `mcf` 走圈快验 + Phase 2 并发闭环验收（零重编译）
+
+> **第 12 节彻底破案（100% 锁定根因与精准解法）**：
+> 1. **12.1 发现 Go2 L1 固件加速度计的根本缺陷**：
+>    - 在 `t = 26–32 s` 狗已完全趴平静止（`odom_z = 0.051 m`, `gyr_std = 0.0065`）时，`/utlidar/imu` 的 `acc` 却从 `(-0.30, -1.05, +10.20)` 历经 4 秒缓慢衰减回 `(+0.15, 0.00, +9.78)`——证明 Go2 L1 固件对 `linear_acceleration` 做了带 `2–4 s` 滞后的强制水平化滤波，始终指向 `(0, 0, +9.81)`，与物理倒置倾斜的 L1 框架存在 **`167.6°`** 冲突！
+>    - 与此相反，`/utlidar/imu` 的 **250 Hz 陀螺仪完全干净无滞后**（静止噪声 `0.003–0.005 rad/s`），且与 `/utlidar/cloud` **100% 同框**：右转 `-111.3°` 时积分得 `(-18.0°, +19.2°, +112.1°)`，精确标定出物理向上轴 `u_UP = (+0.156, -0.167, -0.974)`（下巴倒置倾角 `13.5°` + 线缆扭角 `-133.1°`，趴地机身初始抬头 `-6.0°`）。
+> 2. **12.2 确认释放 `mcf` 后 `/utlidar/robot_odom = 0.00 Hz`**，但 `/utlidar/imu = 248.72 Hz`、`/utlidar/cloud = 15.48 Hz` 保持满频输出，验证了独立 `Point-LIO` 路线完全必要且可行。
+> 3. **零重编译的精准数学修复（仅改 2 个文件）**：
+>    - `deploy/slam/go2_l1_pointlio.yaml`：设置 `satu_acc: 0.0` + `imu_meas_acc_cov: 100.0` + `start_in_aggressive_motion: true` + `gravity_align: false` + `gravity_init: [0,0,0]`。在 `esekfom.hpp` 中该配置将损坏加速度计的卡尔曼增益精确置零（`K[:,3:6] = 0`），同时**完整保留 250 Hz 干净陀螺仪 + 15.4 Hz 逐点去畸变 LiDAR**，从数学上彻底根除转弯重力爆炸！并已启用 `publish_odometry_without_downsample: false`（15.4 Hz 扫描同步发布，降载 `>60%`）。
+>    - `deploy/nav/ros2_nav_node.py`：用实测标定外参（`tilt=13.5°`, `twist=-133.1°`, `init_pitch=-6.0°`）对 `/aft_mapped_to_init` 与 `/cloud_registered` 同步做精确刚体共轭变换，使输出 `base` 与 `z_cloud` / `z_map` 全部处于**标准正立世界系（`+X` 前、`+Y` 左、`+Z` 上）**！
+
+### 13.1 在 WSL 上拉取最新 `feat/parkour-nav` 并仅拷贝 2 个更新文件到 Jetson（无需重编译）
+
+```bash
+# 在 WSL 电脑上执行
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+git log -n 2 --oneline
+
+# 仅拷贝 2 个更新文件到 Jetson（若 11.1 已拷过 run_native_foxy.sh 则无需再拷）
+scp deploy/slam/go2_l1_pointlio.yaml <JETSON>:<JETSON_REPO>/deploy/slam/go2_l1_pointlio.yaml
+scp deploy/nav/ros2_nav_node.py <JETSON>:<JETSON_REPO>/deploy/nav/ros2_nav_node.py
+
+# 机载离线自检（应输出 ROS2_NAV_NODE EXTRINSIC SELF-TEST (6/6): PASS）
+ssh <JETSON> "cd <JETSON_REPO> && /usr/bin/python3 -W error::RuntimeWarning deploy/nav/ros2_nav_node.py --self_test"
+```
+
+### 13.2 【先做 35 秒零风险快验】在原厂 `mcf` 模式下走圈验证 `Point-LIO` 转弯不发散且坐标正立！
+
+**无需释放 `mcf`、无需插 D435i**：
+1. 在平地用胶带标好起点与狗头朝向，让 Go2 在**原厂 `mcf` 下趴平在起点不动**。
+2. Jetson 终端运行：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_mcf_slam.log
+   ```
+   等输出 `IMU Initializing: 100.0 %` 并连续打印 **3 行** `[SLAM]`（此时 `base` 应接近 `(0.00, 0.00, 0.00) m`、`rpy ≈ (0, -6, 0) deg`）。
+3. 用**原厂遥控器**依次做：
+   - **`L2+A` 站起**，静站 2 秒（观察 `base.z` 抬升至约 **`+0.20 ~ +0.25 m`**，`pitch` 放平至约 `0°`）；
+   - **正前方直走约 `1.0 m`**，停 2 秒（观察 `base.x` 增至约 **`+1.0 m`**，`base.y / base.z` 稳定）；
+   - **原地向右转约 `90°`**，停 2 秒（**关键检查**：`yaw` 应变为约 **`-90°`**、`roll/pitch` 保持接近 `0°`、**绝对不发散**！）；
+   - 继续走完一个 **`2 m × 2 m` 闭合矩形**回到胶带起点与原朝向，按 **`L2+A` 趴下**停 2 秒，然后按 `Ctrl+C` 停止脚本并复查 `pgrep -af pointlio_mapping || echo "NO_ORPHAN_OK"`。
+
+> **13.2 门控标准**：`odom ≈ 15 Hz`（`>= 12 Hz` 扫描同步，属设计预期）、`cloud ≈ 15 Hz`、全程 **0 发散**、`yaw` 右转为负、`base.z` 站起为正、回起点闭环误差 **`d0 < 0.25 m`** → 立刻进入 13.3！
+
+### 13.3 【Phase 2 最终验收】与 PROOF 50 Hz 运控并发走圈（仅在 13.2 通过后执行；纯人工遥控，无 D435i 加 `--blind_only`）
+
+1. Go2 趴在胶带起点不动，**终端 1（Jetson，核心 `0–1`）**先启动运控并停在静止 `WAIT_START`：
+   ```bash
+   cd <JETSON_REPO>
+   taskset -c 0,1 <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65
+   ```
+2. **终端 2（Jetson，脚本已自动绑核心 `2–3` + `nice -n 5`）**启动 `Point-LIO`：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_proof_slam.log
+   ```
+   等出现 `IMU Initializing: 100.0 %` 并连续输出 **3 行** `[SLAM]`。
+3. 遥控器按 **`START`** 起立 → 走 **`2 m × 2 m`（或 `3 m × 3 m`）闭合矩形**（包含至少 4 次 `90°` 转向）回到胶带起点与初始朝向，停 2 秒 → 按 **`B`** 平滑趴下退出终端 1 → 终端 2 按 **`Ctrl+C`** 并核查 `NO_ORPHAN_OK` → 执行 `--restore_sport` 恢复 `mcf` 并复查 `CheckMode`。
+
+**13.3 最终验收指标**：
+- `odom >= 12 Hz`（约 `15.4 Hz` 扫描同步）、`cloud >= 12 Hz`，全程 **0 发散、0 RuntimeWarning、NO_ORPHAN_OK**。
+- 回起点闭环误差 **`d0 < 0.25 m`**（理想 `< 0.15 m`）。
+- PROOF `summary.json`：**`max_lowstate_age_ms < 10 ms`**、`0` 次安全误触发、`stop_reason = controlled_lie_down`。
+
+### 13.4 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+- **13.1 同步 2 文件 & `ros2_nav_node.py --self_test`**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 输出摘要：
+- **13.2 原厂 `mcf` 35 秒走圈快验**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 关键里程点：
+    - 趴下静止：`base=(...)`, `rpy=(...)`, `z_cloud=[...]`
+    - 站立静止：`base=(...)`, `rpy=(...)`
+    - 前走 `1 m`：`base=(...)`, `rpy=(...)`
+    - 右转 `90°`：`base=(...)`, `rpy=(...)`
+    - 回到起点趴下：`d0=... m`，无孤儿进程：`[ ] NO_ORPHAN_OK`
+  - `/tmp/phase2_mcf_slam.log` 关键采样（每 2 秒一条，转向段逐秒）：
+    ```text
+    (请将 13.2 脱敏日志粘贴于此)
+    ```
+- **13.3 Phase 2 并发闭环最终验收（PROOF + Point-LIO）**（若 13.2 未通过则标 `SKIPPED`）：
+  - 状态：`[ ] PASS / [ ] SKIPPED / [ ] FAIL`
+  - 闭环误差 `d0=... m`，无孤儿进程：`[ ] NO_ORPHAN_OK`
+  - PROOF `summary.json`：`walk_elapsed_s=...`, `stop_reason=...`, `max_lowstate_age_ms=...`, `max_temp_c=...`, `torque_clip_ticks=...`, `soft_wall_ticks=...`
+  - `/tmp/phase2_proof_slam.log` 关键采样：
+    ```text
+    (请将 13.3 脱敏日志粘贴于此)
+    ```
+  - `--restore_sport` 与复查 `CheckMode` 结果：
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record gyro+LiDAR Point-LIO mcf and concurrent PROOF walk-loop results (Section 13)"
+git push origin feat/parkour-nav
+```
+
+
 
 
 

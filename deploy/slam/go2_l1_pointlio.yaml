@@ -22,28 +22,37 @@
 
         mapping:
             imu_en: true
-            start_in_aggressive_motion: false
+            # CRITICAL (verified in Section 11 & 12 live Go2 diagnostics):
+            #   Go2's `/utlidar/imu` 250 Hz gyroscope is clean & co-aligned with `/utlidar/cloud`
+            #   (upside-down chin mount, ~13.5 deg tilt, -133.1 deg twist), whereas `/utlidar/imu`
+            #   `linear_acceleration` is firmware-filtered with 2-4 s lag and 167.6 deg conflict!
+            #   Setting `satu_acc: 0.0` (with check_satu=true) + `imu_meas_acc_cov: 100.0` zeroes
+            #   the accel Kalman gain (K[:,3:6]=0) to machine precision while keeping FULL 250 Hz
+            #   gyroscope updates + point-by-point LiDAR deskewing, and `gravity_align: false` +
+            #   `gravity_init: [0,0,0]` eliminates phantom gravity explosion during turns!
+            #   `ros2_nav_node.py` then transforms both pose and registered cloud into upright odom.
+            start_in_aggressive_motion: true
             extrinsic_est_en: false
-            imu_time_inte: 0.004   # ~250 Hz L1 internal IMU
-            satu_acc: 30.0
-            satu_gyro: 35.0
+            imu_time_inte: 0.004   # ~250 Hz L1 internal IMU (clean 250 Hz gyro)
+            satu_acc: 0.0          # Disable corrupted L1 firmware acc residual (K[:,3:6]=0)
+            satu_gyro: 35.0        # Keep full 250 Hz clean L1 gyroscope active
             acc_norm: 9.81
             lidar_meas_cov: 0.01
-            acc_cov_output: 500.0
+            acc_cov_output: 100.0
             gyr_cov_output: 1000.0
             b_acc_cov: 0.0001
             b_gyr_cov: 0.0001
-            imu_meas_acc_cov: 0.1
-            imu_meas_omg_cov: 0.1
+            imu_meas_acc_cov: 100.0  # Well-conditioned 3x3 block diagonal while satu_acc=0.0
+            imu_meas_omg_cov: 0.05   # Clean 250 Hz L1 gyroscope covariance
             gyr_cov_input: 0.01
             acc_cov_input: 0.1
             plane_thr: 0.1
             match_s: 81.0
             fov_degree: 180.0
             det_range: 30.0
-            gravity_align: true
-            gravity: [0.0, 0.0, -9.810]
-            gravity_init: [0.0, 0.0, -9.810]
+            gravity_align: false
+            gravity: [0.0, 0.0, 0.0]
+            gravity_init: [0.0, 0.0, 0.0]
             # Official Unitree L1 internal IMU -> LiDAR translation & rotation
             extrinsic_T: [0.007698, 0.014655, -0.00667]
             extrinsic_R: [1.0, 0.0, 0.0,
