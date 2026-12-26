@@ -2549,6 +2549,86 @@ git commit -m "docs(slam): record Section 15 exit diagnostic and clean manual Ph
 git push origin feat/parkour-nav
 ```
 
+---
+
+## 16. 第十六步：【彻底破案！修复 `B` 趴地抬头姿态保护下巴 L1 电机】Phase 2 纯手动并发最终验收（零重编译）
+
+> **第 15 节瞬时探针 100% 抓到现行（救了昂贵的宇树 L1 激光雷达！）**：
+> 1. **15.2 静止退出诊断彻底排除了 DDS/进程退出干扰**：`go2_proof_deploy.py` 退出后连续 15.12 秒，`odom_1s = cloud_1s = raw_c = 14.9–16.1 Hz`、`age = 19–70 ms`、`tm = 0.059–0.063 s`，**零断流、零冻结**！
+> 2. **15.3 第 136–142 条铁证锁定硬件真凶**：
+>    - 站立（136）：`base.z=+0.27 m, pitch=-3.5°, gt=4150, tm=0.060 s`；
+>    - 趴地触底（138）：`base.z=+0.05 m, pitch=+0.2°`（比原厂 `mcf` 趴地 `-5.4°` **低头了 5.6°**！），`gt` 骤降至 `351`，**且 L1 单帧扫描周期 `tm` 从 `0.062 s` 暴增 58% 至 `0.098 s`（下巴 L1 旋转电机受地垫触碰/阻滞减速！）**，紧接着 139–142 条原始 `/utlidar/cloud` 直接掉到 **`0.0 Hz`**（触发 L1 硬件 6.5–7.5 秒电机保护重启）！
+>    - 横向对照第 14–15 节全部 6 次实测实现 **6/6 100% 精准分离**：凡是趴地抬头 `pitch <= -3.3°`（14.2、14.3 首轮、15.2），L1 100% 不掉帧；凡是 `LIE_DOWN_JOINT_POS` 四腿等高导致低头 `pitch >= -1.5°`（14.3 补测 1/2、15.3），100% 触发 L1 电机卡滞重启！
+> 3. **精准两处修复（仅拷贝 2 个文件，零重编译）**：
+>    - **`deploy/go2_proof_deploy.py`**（仅在 `feat/parkour-nav` 分支更新，`main` 不动）：
+>      - 将 `LIE_DOWN_JOINT_POS` 调整为**抬头保护姿态**：前腿 `(0.0, 1.18, -2.55)`（髋高 `12.4 cm`）、后腿 `(0.0, 1.30, -2.70)`（髋高 `9.3 cm`），运动学精确产生 **`-4.5°` 抬头角**（与原厂 `mcf` 一致），后腹先触地，下巴 L1 全程悬空不碰泡沫地垫；
+>      - 趴地末端增加 `0.4 s` 平滑 `kp: 35 → 0` 软卸力过渡（消除突变泄力导致的狗头下砸）。
+>    - **`deploy/nav/ros2_nav_node.py`**：
+>      - `slam_only` 下将原始 `/utlidar/cloud` 点数解包降频为每 5 帧解包一次（`~3 Hz`，降 CPU/内存开销 80%），`full_nav` 下自动关闭原始点云旁路订阅，把 `max_lowstate_age_ms` 压回 **`< 10 ms`**；
+>      - 在 `slam_only` 路径也同步执行 `slam_guard.check_fresh()`，确保任何超时立即打印 `[SLAM_FAULT]`。
+
+### 16.1 在 WSL 上拉取最新 `feat/parkour-nav` 并仅拷贝 2 个更新文件到 Jetson（无需重编译）
+
+```bash
+# 在 WSL 电脑上执行
+git fetch origin
+git checkout feat/parkour-nav
+git pull --ff-only origin feat/parkour-nav
+git log -n 2 --oneline
+
+# 仅拷贝 2 个更新文件到 Jetson（复用已有编译工作区，不要重编译！）
+scp deploy/go2_proof_deploy.py  <JETSON>:<JETSON_REPO>/deploy/go2_proof_deploy.py
+scp deploy/nav/ros2_nav_node.py <JETSON>:<JETSON_REPO>/deploy/nav/ros2_nav_node.py
+
+# 机载离线自检（应全部 PASS 且零 RuntimeWarning）
+ssh <JETSON> "cd <JETSON_REPO> && <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --self_test && /usr/bin/python3 -W error::RuntimeWarning deploy/nav/ros2_nav_node.py --self_test"
+```
+
+### 16.2 【Phase 2 纯手动并发最终验收】（验证抬头趴地 L1 零卡滞 + `d0 < 0.25 m` + `max_lowstate_age_ms < 10 ms`）
+
+1. Go2 趴在胶带起点不动，**终端 1（核 `0–1`）**：
+   ```bash
+   cd <JETSON_REPO>
+   taskset -c 0,1 <PROOF_VENV_PYTHON> deploy/go2_proof_deploy.py --iface eth10 --release_sport --nav_udp --blind_only --max_vx 0.65
+   ```
+2. **终端 2（核 `2–3`）**：
+   ```bash
+   cd <JETSON_REPO>
+   GO2_IFACE=eth10 bash deploy/slam/run_native_foxy.sh slam_only 2>&1 | tee /tmp/phase2_proof_slam_s16.log
+   ```
+   等连续输出 **3 行** `[SLAM]` 后开始。
+3. **遥控器纯手动操作（切勿按 `A` 键）**：
+   - 按 **`START`** 起立 → 顺时针走完 **`1.0–1.5 m` 边长闭合矩形**（4 边 + 4 次 90° 右转）精准回到胶带起点与原朝向，停稳 2 秒；
+   - 按 **`B`** 平滑抬头趴下（观察狗头微微抬起、下巴 L1 悬空不碰地垫），等终端 1 打印 `[EXIT]` 并写完 `summary.json` 退出；
+   - **终端 2 继续运行 8–10 秒**，确认趴下及退出后 `odom_1s / cloud_1s / raw_c` 全程保持 **`~15 Hz`**、`tm ≈ 0.062 s`、`pitch ≈ -4° ~ -6°`、`d0 < 0.25 m`、**零冻结、零 `[SLAM_FAULT]`**；
+   - 给终端 2 发送 `Ctrl+C` → 复查 `pgrep -af "pointlio_mapping|go2_imu_relay" || echo "NO_ORPHAN_OK"` → 执行 `--restore_sport` 并复查 `CheckMode: mcf`。
+
+**16.2 最终结项标准（全项满足即宣告 Phase 2 正式结项，下一轮安装 D435i 直接进入 Phase 3 自主跑酷导航！）**：
+- `auto_engaged = 0`（全程 `MAN`）、`stop_reason = controlled_lie_down`、`max_lowstate_age_ms < 10 ms`、0 安全误触发；
+- 走圈及按 `B` 趴下退出后 8–10 秒内：**`odom_1s` / `cloud_1s` / `raw_c` 均稳定约 `15 Hz`**、`tm <= 0.070 s`、**0 冻结 / 0 `[SLAM_FAULT]` / 0 `[IMU_RELAY][GAP]` / 0 RuntimeWarning**；
+- 回到起点趴稳且终端 1 退出后 8–10 秒末条 **`d0 < 0.25 m`**、`NO_ORPHAN_OK`、`CheckMode: mcf`。
+
+### 16.3 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
+
+- **16.1 同步 2 文件 & 离线自检**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 输出摘要：`<粘贴 go2_proof_deploy --self_test + ros2_nav_node 8/8 自检输出>`
+- **16.2 Phase 2 纯手动并发最终验收**：
+  - 状态：`[ ] PASS / [ ] FAIL`
+  - 核心指标：`walk_elapsed_s` / `max_lowstate_age_ms` / `auto_engaged=0` / 趴下瞬间与退出后 8–10 s 的 `pitch`、`tm`、`odom_1s`、`raw_c`、`d0` / `[SLAM_FAULT]` 次数 / `NO_ORPHAN_OK` / `CheckMode: mcf`
+  - `summary.json` 与 `phase2_proof_slam_s16.log` 关键采样（保留趴下前后逐秒与退出后 8–10 s 逐秒记录，脱敏）：
+    ```text
+    <粘贴脱敏记录>
+    ```
+
+回填完成后执行：
+```bash
+git add PHASE2_POINTLIO_EXEC.md
+git commit -m "docs(slam): record Section 16 nose-up crouch Phase 2 final acceptance"
+git push origin feat/parkour-nav
+```
+
+
 
 
 

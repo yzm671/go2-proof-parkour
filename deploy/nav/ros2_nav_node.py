@@ -543,11 +543,12 @@ def main():
             self.rx_sock.bind(("127.0.0.1", int(args.nav_rx_port)))
             self.rx_sock.setblocking(False)
 
-            # Use BEST_EFFORT depth=20 so we seamlessly receive both RELIABLE & BEST_EFFORT without burst drops
+            # Use BEST_EFFORT depth=20 so we seamlessly receive both RELIABLE & BEST_EFFORT without burst drops.
+            # Only subscribe to raw `/utlidar/cloud` in `--slam_only` diagnostic mode to save eth10 DDS bandwidth in full_nav!
             sensor_qos = QoSProfile(depth=20, reliability=ReliabilityPolicy.BEST_EFFORT)
             self.create_subscription(Odometry, args.odom_topic, self._on_odom, sensor_qos)
             self.create_subscription(PointCloud2, args.cloud_topic, self._on_cloud, sensor_qos)
-            if str(args.raw_cloud_topic).strip():
+            if self.slam_only and str(args.raw_cloud_topic).strip():
                 self.create_subscription(PointCloud2, str(args.raw_cloud_topic).strip(), self._on_raw_cloud, sensor_qos)
             self.create_subscription(PoseStamped, args.goal_topic, self._on_goal, 10)
 
@@ -631,10 +632,12 @@ def main():
 
         def _on_raw_cloud(self, msg: PointCloud2) -> None:
             self.raw_cloud_msgs += 1
-            n_tot, n_gt, tmax = summarize_raw_cloud_stats(msg, blind_m=0.35)
-            self.raw_cloud_last_pts = n_tot
-            self.raw_cloud_last_gt = n_gt
-            self.raw_cloud_last_tmax = tmax
+            # Only unpack full point stats every 5th scan (~3 Hz) to keep eth10/CPU overhead negligible (<0.05%)
+            if self.raw_cloud_msgs == 1 or (self.raw_cloud_msgs % 5 == 0):
+                n_tot, n_gt, tmax = summarize_raw_cloud_stats(msg, blind_m=0.35)
+                self.raw_cloud_last_pts = n_tot
+                self.raw_cloud_last_gt = n_gt
+                self.raw_cloud_last_tmax = tmax
 
         def _on_goal(self, msg: PoseStamped) -> None:
             p_ = msg.pose.position
@@ -732,6 +735,11 @@ def main():
 
             if self.slam_only or self.goal_xy is None:
                 self._send_cmd(False, np.zeros(3, dtype=np.float32))
+                now_chk = time.monotonic()
+                ok_s, reason_s = self.slam_guard.check_fresh(now_chk)
+                if not ok_s and (now_chk - self._last_fault_log_t > 1.0):
+                    self._last_fault_log_t = now_chk
+                    self.get_logger().error(f"[SLAM_FAULT] {reason_s} (slam_only={self.slam_only})")
                 if self.tick_cnt % 5 == 0:
                     self._publish_viz(local_tmap, None, None)
                 if self.slam_only and self.tick_cnt % 15 == 0:

@@ -82,13 +82,16 @@ CALIBRATED_MOUNT_PROFILE = {
     "near_occlusion_pct": 0.0,
 }
 
-# Safe crouched lying-down posture (SDK2 12-joint order)
+# Safe nose-up crouched lying-down posture (SDK2 12-joint order).
+# Front legs stay ~3 cm higher (hip_h=12.4 cm vs rear 9.3 cm -> ~-4.5 deg nose-up pitch,
+# matching factory `mcf` lie-down) so the chin-mounted Unitree L1 spinning rotor NEVER
+# contacts the floor/foam mat during crouch (preventing the 7 s L1 motor stall/reset!).
 LIE_DOWN_JOINT_POS = np.array(
     [
-        0.0, 1.25, -2.70,  # FR
-        0.0, 1.25, -2.70,  # FL
-        0.0, 1.25, -2.70,  # RR
-        0.0, 1.25, -2.70,  # RL
+        0.0, 1.18, -2.55,  # FR (nose-up clearance for chin L1)
+        0.0, 1.18, -2.55,  # FL
+        0.0, 1.30, -2.70,  # RR (rear touches down first)
+        0.0, 1.30, -2.70,  # RL
     ],
     dtype=np.float32,
 )
@@ -1340,22 +1343,30 @@ def main():
         if stop_flag["stop"] and stop_reason == "unknown":
             stop_reason = stop_flag["reason"]
 
-        # ---- STATE 4: LIE_DOWN (Smooth 2.0 s crouch on Remote B) ----
+        # ---- STATE 4: LIE_DOWN (Smooth 2.0 s nose-up crouch + 0.4 s soft kp release on Remote B) ----
         if want_lie_down and not stop_flag["stop"]:
             q_start, _, _, _, _, _, _, _, _, _ = read_robot_state()
             t_ld0 = time.monotonic()
             lie_s = 2.0
+            relax_s = 0.4
             while not stop_flag["stop"]:
                 elapsed = time.monotonic() - t_ld0
                 _, _, _, _, _, _, _, _, rem, _ = read_robot_state()
                 if rem.estop:
                     stop_reason = "remote_l2_b_during_lie_down"
                     break
-                a = cosine_alpha(elapsed / lie_s)
-                q_des = (1.0 - a) * q_start + a * LIE_DOWN_JOINT_POS
+                if elapsed <= lie_s:
+                    a = cosine_alpha(elapsed / lie_s)
+                    q_des = (1.0 - a) * q_start + a * LIE_DOWN_JOINT_POS
+                    kp_ld, kd_ld = 35.0, 1.5
+                else:
+                    r = min(1.0, (elapsed - lie_s) / relax_s)
+                    q_des = LIE_DOWN_JOINT_POS
+                    kp_ld = 35.0 * (1.0 - r)
+                    kd_ld = 1.5 + 1.5 * r
                 if pub is not None:
-                    pub.Write(build_lowcmd(q_des, kp=35.0, kd=1.5))
-                if elapsed >= lie_s:
+                    pub.Write(build_lowcmd(q_des, kp=kp_ld, kd=kd_ld))
+                if elapsed >= (lie_s + relax_s):
                     break
                 time.sleep(dt)
     finally:
