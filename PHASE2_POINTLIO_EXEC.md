@@ -1800,24 +1800,213 @@ ssh <JETSON> "cd <JETSON_REPO> && bash -n deploy/slam/run_native_foxy.sh && /usr
 ### 14.4 执行结果回填区（请由 WSL 助手脱敏回填并推送到 `origin feat/parkour-nav`）
 
 - **14.1 同步 3 文件 & 离线自检**：
-  - 状态：`[ ] PASS / [ ] FAIL`
-  - 输出摘要：`<粘贴 bash -n + go2_imu_relay --self_test + ros2_nav_node --self_test 输出>`
-- **14.2 原厂 `mcf` 走圈快验**：
-  - 状态：`[ ] PASS / [ ] FAIL`
-  - `[IMU_RELAY]` 帧率与丢包：`<Hz / drop_mono / drop_nan>`
-  - 关键里程点（趴下起点 / 站立静止 / 前走 / 4 次 90° 转向后 / 回到起点趴下 `d0`）：
-    - `<关键位姿摘要 + NO_ORPHAN_OK 复查结果>`
-  - `phase2_mcf_slam_s14.log` 关键采样（初始化 + 走圈每 2 秒采样 + 末 5 行）：
+  - 状态为 `[x] PASS / [ ] FAIL`。基于 `feat/parkour-nav` 的 `f3dd788`，仅同步 `go2_imu_relay.py`、`go2_l1_pointlio.yaml` 和 `run_native_foxy.sh`。机载文件校验一致，沿用已有工作区，未重新编译。外参自检启用了 `-W error::RuntimeWarning`。
     ```text
-    <粘贴脱敏日志>
+    bash -n deploy/slam/run_native_foxy.sh  [exit 0, no output]
+    GO2_IMU_RELAY SELF-TEST (4/4): PASS
+    ROS2_NAV_NODE EXTRINSIC SELF-TEST (6/6): PASS
+    ```
+- **14.2 原厂 `mcf` 走圈快验**：
+  - 状态为 `[x] PASS / [ ] FAIL`。原厂控制全程保持，结束时复查 `(0, {'form': '0', 'name': 'mcf'})`。现场确认顺时针走完四边、四次右转并回到起点。场地限制下边长目测约 1 m，回位与朝向存在操作偏差。起身至趴下约 70 秒，含前后等待的 245 条定位记录跨度约 244 秒。
+  - `go2_imu_relay.py`、`pointlio_mapping`、`ros2_nav_node.py` 实测均使用 CPU 2–3，`nice=5`，`use_imu_as_input=true`。两轮均等到 IMU 初始化 100% 并连续看到至少 3 条定位后再起身。
+  - `[IMU_RELAY]` 从节点启动计至第 250 帧，仅报告一次 `223.5 Hz`，当时 `drop_mono=0`、`drop_nan=0`。首次只读抽测 4 秒为 235.22 Hz。再次预热后同步订阅约 8 秒，原始 249.02 Hz，转发 **248.89 Hz**。共同时间窗内 1,992 个时间戳全部匹配。丢包结论只覆盖采样窗口。
+    ```text
+    relay output: 235.22 Hz on 4.000 s, n=941, nonmonotonic=0
+    relay output: 248.89 Hz on 8.003 s, n=1992, nonmonotonic=0
+    raw 249.02 Hz; raw=1993, relay=1992
+    shared window, raw_only=0 relay_only=0 match=1992
+    ```
+  - `odom` 和 `cloud` 是节点启动以来的累计平均频率。首条均为 20.2 Hz，后续 14.7–16.8 Hz，末条均为 **15.4 Hz**。约 1 Hz 的位姿记录中，第三、第四边及趴稳后均未见持续往复振荡或发散。全程 `RuntimeWarning=0`，初始化有一条 `Reset ImuProcess` 警告。
+  - 里程点按 `[SLAM]` 行从 1 编号。`d0` 是相对初始位置的三维距离，两轮均取回到起点趴稳后的读数，包含实际回位偏差，未用外部设备独立测量定位误差。
+    - 起点趴稳时，第 125 条 `base=(-0.06,+0.01,+0.01) m`，`yaw=-0.8°`。站稳时，第 136 条 `base=(-0.01,+0.05,+0.28) m`，`yaw=+2.3°`。第一边直行后，第 144 条 `base=(+1.20,+0.33,+0.22) m`，`yaw=+0.8°`。
+    - 四次右转后，第 150、160、174、185 条的 `yaw` 依次为 −95.7°、+165.2°、+81.7°、−19.1°。航向在 ±180° 处换符号。趴下前第 193 条修正到 −6.2°。
+    - 回到起点趴稳后，末 47 条 `d0` 在 0.12–0.14 m 之间。第 245 条 `base=(-0.08,-0.16,+0.03) m`，`yaw=-5.6°`，**`d0=0.13 m`**。停止定位后复查两进程为 `NO_ORPHAN_OK`。
+  - `phase2_mcf_slam_s14.log` 保留初始化、首 3 条、动作段每约 2 秒一条、转弯关键行和末 5 条。
+    ```text
+    [ENV] Overlaying CycloneDDS 0.10.x from <OVERLAY>
+    [SLAM_ONLY] Launching gyro-only IMU relay + native Foxy Point-LIO (use_imu_as_input=true) + upright Go2 base monitor (iface=eth10, cores=2-3)...
+    [INFO] [1798282739.144163552] [go2_imu_gyro_relay]: [IMU_RELAY] Ready: /utlidar/imu -> /utlidar/imu_gyro_only (gyro=PASS_VERBATIM, acc=ZERO, qos=BEST_EFFORT/50)
+    Multi thread started
+    lidar_type: 5
+    ~~~~<POINT_LIO_SOURCE>/ file opened
+    first lidar time1.79828e+09
+    [INFO] [1798282739.255401824] [laserMapping]: IMU Initializing: 1.0 %
+    [WARN] [1798282739.255610400] [laserMapping]: Reset ImuProcess
+    [INFO] [1798282739.320395488] [laserMapping]: IMU Initializing: 13.0 %
+    [INFO] [1798282739.384670048] [laserMapping]: IMU Initializing: 41.0 %
+    [INFO] [1798282739.450055872] [laserMapping]: IMU Initializing: 85.0 %
+    [INFO] [1798282739.450122208] [laserMapping]: IMU Initializing: 100.0 %
+    [INFO] [1798282740.085241696] [go2_imu_gyro_relay]: [IMU_RELAY] Streaming 223.5 Hz on /utlidar/imu_gyro_only (fwd=250, drop_mono=0, drop_nan=0)
+    [INFO] [1798282741.937772832] [proof_parkour_nav]: PROOF ParkourNavNode ready (profile=conservative, slam_only=True, lio_world_align=True, tilt=13.5deg, twist=-133.1deg, init_pitch=-6.0deg, odom=/aft_mapped_to_init, cloud=/cloud_registered)
+    [INFO] [1798282742.042717024] [proof_parkour_nav]: [SLAM] odom=20.2Hz cloud=20.2Hz | raw=(-0.02,+0.06,-0.03)m raw_rpy=(-0.5,-0.5,+0.3) | base=(-0.06,-0.03,+0.01)m rpy=(+0.1,-5.2,-0.2)deg | d0=0.01m | z_cloud=[-0.34,-0.14,+0.42]m | z_map=[-0.33,-0.33,+0.05]m
+    [INFO] [1798282743.035487648] [proof_parkour_nav]: [SLAM] odom=16.8Hz cloud=16.8Hz | raw=(-0.06,+0.03,-0.03)m raw_rpy=(-0.7,-0.5,+0.8) | base=(-0.07,+0.03,+0.02)m rpy=(+0.1,-5.2,-0.8)deg | d0=0.05m | z_cloud=[-0.29,-0.02,+1.41]m | z_map=[-0.32,-0.12,+0.38]m
+    [INFO] [1798282744.156223520] [proof_parkour_nav]: [SLAM] odom=14.7Hz cloud=14.7Hz | raw=(-0.01,+0.05,-0.03)m raw_rpy=(-0.8,-0.7,-0.2) | base=(-0.05,-0.03,+0.02)m rpy=(-0.1,-4.9,+0.2)deg | d0=0.02m | z_cloud=[-0.31,-0.12,+0.45]m | z_map=[-0.32,-0.11,+0.40]m
+    [INFO] [1798282866.089025600] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.05,+0.04,-0.03)m raw_rpy=(-0.8,-0.5,+0.7) | base=(-0.06,+0.01,+0.01)m rpy=(+0.1,-5.1,-0.8)deg | d0=0.04m | z_cloud=[-0.25,-0.07,+0.32]m | z_map=[-0.33,-0.11,+0.44]m
+    [INFO] [1798282868.094128864] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.01,-0.03,-0.22)m raw_rpy=(-3.2,-2.2,+0.5) | base=(-0.06,+0.03,+0.23)m rpy=(-0.4,-2.2,-0.6)deg | d0=0.22m | z_cloud=[-0.26,-0.07,+0.34]m | z_map=[-0.28,-0.11,+0.43]m
+    [INFO] [1798282870.092656864] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.05,-0.10,-0.24)m raw_rpy=(-4.7,-2.8,+0.9) | base=(+0.02,+0.04,+0.28)m rpy=(-0.8,-0.6,-1.1)deg | d0=0.29m | z_cloud=[-0.25,-0.10,+0.97]m | z_map=[-0.29,-0.10,+0.41]m
+    [INFO] [1798282872.089152672] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.00,-0.08,-0.24)m raw_rpy=(-5.5,-1.8,-2.6) | base=(-0.02,+0.05,+0.27)m rpy=(-3.3,-0.8,+1.9)deg | d0=0.27m | z_cloud=[-0.29,-0.06,+0.31]m | z_map=[-0.30,-0.10,+0.43]m
+    [INFO] [1798282874.089410432] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.00,-0.09,-0.24)m raw_rpy=(-5.4,-2.1,-2.9) | base=(-0.01,+0.05,+0.27)m rpy=(-3.0,-0.6,+2.3)deg | d0=0.27m | z_cloud=[-0.24,-0.10,+0.55]m | z_map=[-0.30,-0.10,+0.43]m
+    [INFO] [1798282876.089323840] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.01,-0.10,-0.23)m raw_rpy=(-5.4,-2.2,-3.0) | base=(+0.00,+0.05,+0.27)m rpy=(-3.0,-0.6,+2.4)deg | d0=0.27m | z_cloud=[-0.25,-0.07,+0.37]m | z_map=[-0.31,-0.10,+0.43]m
+    [INFO] [1798282877.089879808] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.01,-0.10,-0.24)m raw_rpy=(-5.4,-2.0,-3.0) | base=(-0.01,+0.05,+0.28)m rpy=(-3.1,-0.7,+2.3)deg | d0=0.28m | z_cloud=[-0.24,-0.10,+0.53]m | z_map=[-0.31,-0.11,+0.43]m
+    [INFO] [1798282878.094359328] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.02,-0.09,-0.23)m raw_rpy=(-5.5,-2.2,-3.1) | base=(+0.00,+0.04,+0.27)m rpy=(-3.1,-0.5,+2.5)deg | d0=0.27m | z_cloud=[-0.25,-0.06,+0.31]m | z_map=[-0.31,-0.11,+0.44]m
+    [INFO] [1798282880.094719200] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.18,-0.35,-0.10)m raw_rpy=(-5.1,-2.9,-0.6) | base=(+0.32,+0.11,+0.25)m rpy=(-1.6,-0.3,+0.3)deg | d0=0.48m | z_cloud=[-0.28,-0.12,+0.50]m | z_map=[-0.31,-0.11,+0.43]m
+    [INFO] [1798282882.092460800] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.59,-1.12,+0.26)m raw_rpy=(-7.8,-5.4,-1.4) | base=(+1.24,+0.33,+0.21)m rpy=(-1.9,+3.4,+1.3)deg | d0=1.37m | z_cloud=[-0.35,-0.13,+0.18]m | z_map=[-0.34,-0.13,+0.41]m
+    [INFO] [1798282884.090052992] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.56,-1.09,+0.23)m raw_rpy=(-7.4,-4.9,-1.1) | base=(+1.20,+0.34,+0.22)m rpy=(-1.9,+2.8,+0.8)deg | d0=1.33m | z_cloud=[-0.40,-0.16,+0.49]m | z_map=[-0.38,-0.14,+0.40]m
+    [INFO] [1798282885.096509120] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.56,-1.09,+0.23)m raw_rpy=(-7.4,-4.8,-1.0) | base=(+1.20,+0.33,+0.22)m rpy=(-1.9,+2.7,+0.8)deg | d0=1.33m | z_cloud=[-0.38,-0.12,+0.19]m | z_map=[-0.39,-0.14,+0.39]m
+    [INFO] [1798282886.090402816] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.56,-1.10,+0.23)m raw_rpy=(-7.5,-5.0,-0.9) | base=(+1.20,+0.34,+0.22)m rpy=(-1.8,+2.9,+0.7)deg | d0=1.34m | z_cloud=[-0.40,-0.13,+0.26]m | z_map=[-0.39,-0.14,+0.39]m
+    [INFO] [1798282888.096196352] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.85,-0.72,+0.17)m raw_rpy=(-8.6,+19.9,+65.7) | base=(+1.30,+0.14,+0.24)m rpy=(-1.8,-1.4,-69.9)deg | d0=1.39m | z_cloud=[-0.30,-0.09,+0.48]m | z_map=[-0.40,-0.14,+0.39]m
+    [INFO] [1798282890.095506112] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.91,-0.56,+0.11)m raw_rpy=(-0.6,+27.3,+92.7) | base=(+1.33,+0.01,+0.25)m rpy=(-0.6,-3.4,-95.8)deg | d0=1.42m | z_cloud=[-0.24,-0.06,+0.73]m | z_map=[-0.39,-0.14,+0.43]m
+    [INFO] [1798282891.096843520] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.91,-0.55,+0.10)m raw_rpy=(-0.7,+27.3,+92.6) | base=(+1.32,+0.00,+0.26)m rpy=(-0.6,-3.5,-95.7)deg | d0=1.41m | z_cloud=[-0.29,-0.07,+0.49]m | z_map=[-0.39,-0.14,+0.45]m
+    [INFO] [1798282892.091107360] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.00,-0.48,+0.13)m raw_rpy=(-1.8,+24.7,+93.1) | base=(+1.34,-0.11,+0.25)m rpy=(+0.5,-0.7,-95.9)deg | d0=1.43m | z_cloud=[-0.23,-0.09,+0.33]m | z_map=[-0.38,-0.14,+0.47]m
+    [INFO] [1798282894.096947936] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.52,-0.15,+0.12)m raw_rpy=(-0.9,+25.8,+91.8) | base=(+1.44,-0.72,+0.28)m rpy=(+0.4,-2.5,-94.7)deg | d0=1.68m | z_cloud=[-0.27,-0.10,+0.28]m | z_map=[-0.34,-0.14,+0.48]m
+    [INFO] [1798282896.089203392] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.48,-0.15,+0.12)m raw_rpy=(-1.1,+25.6,+91.9) | base=(+1.42,-0.69,+0.28)m rpy=(+0.3,-2.3,-94.8)deg | d0=1.65m | z_cloud=[-0.23,-0.08,+0.16]m | z_map=[-0.34,-0.14,+0.48]m
+    [INFO] [1798282898.090296640] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.51,-0.14,+0.12)m raw_rpy=(-1.2,+25.6,+91.6) | base=(+1.43,-0.71,+0.28)m rpy=(+0.3,-2.2,-94.6)deg | d0=1.67m | z_cloud=[-0.25,-0.06,+0.42]m | z_map=[-0.34,-0.14,+0.48]m
+    [INFO] [1798282900.098360576] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.05,-0.07,-0.01)m raw_rpy=(+31.5,+12.8,-163.1) | base=(+1.30,-0.78,+0.30)m rpy=(+6.8,+0.6,+167.0)deg | d0=1.59m | z_cloud=[-0.17,-0.07,+0.53]m | z_map=[-0.34,-0.13,+0.52]m
+    [INFO] [1798282901.097856224] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.06,-0.08,-0.01)m raw_rpy=(+31.5,+13.8,-160.9) | base=(+1.31,-0.78,+0.30)m rpy=(+5.3,-0.1,+165.2)deg | d0=1.60m | z_cloud=[-0.24,-0.08,+0.38]m | z_map=[-0.33,-0.13,+0.53]m
+    [INFO] [1798282902.089704064] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.06,-0.10,-0.00)m raw_rpy=(+31.7,+13.8,-161.2) | base=(+1.32,-0.77,+0.30)m rpy=(+5.5,-0.3,+165.5)deg | d0=1.60m | z_cloud=[-0.21,-0.07,+0.54]m | z_map=[-0.33,-0.13,+0.53]m
+    [INFO] [1798282904.090428064] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.71,+0.55,-0.26)m raw_rpy=(+28.1,+19.3,-174.3) | base=(+0.57,-0.90,+0.30)m rpy=(+3.5,-0.4,+179.0)deg | d0=1.12m | z_cloud=[-0.18,-0.06,+0.44]m | z_map=[-0.31,-0.12,+0.56]m
+    [INFO] [1798282906.095052544] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.59,+0.77,-0.37)m raw_rpy=(+26.9,+18.8,-175.7) | base=(+0.31,-0.95,+0.33)m rpy=(+3.5,+0.8,-179.9)deg | d0=1.05m | z_cloud=[-0.19,-0.04,+0.37]m | z_map=[-0.29,-0.12,+0.54]m
+    [INFO] [1798282908.089581280] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.58,+0.78,-0.37)m raw_rpy=(+26.9,+18.7,-175.7) | base=(+0.29,-0.96,+0.33)m rpy=(+3.6,+0.8,-179.9)deg | d0=1.04m | z_cloud=[-0.19,-0.06,+0.24]m | z_map=[-0.29,-0.12,+0.53]m
+    [INFO] [1798282910.092939808] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.55,+0.76,-0.37)m raw_rpy=(+28.4,+16.6,-168.1) | base=(+0.29,-0.96,+0.33)m rpy=(+3.6,+0.9,+172.5)deg | d0=1.05m | z_cloud=[-0.20,-0.06,+0.47]m | z_map=[-0.29,-0.12,+0.53]m
+    [INFO] [1798282912.098819104] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.40,+0.38,-0.29)m raw_rpy=(+19.3,-11.5,-80.7) | base=(+0.15,-0.83,+0.33)m rpy=(+2.3,+4.0,+80.8)deg | d0=0.89m | z_cloud=[-0.19,-0.08,+0.39]m | z_map=[-0.28,-0.12,+0.52]m
+    [INFO] [1798282914.091466336] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.39,+0.41,-0.31)m raw_rpy=(+19.7,-11.4,-81.5) | base=(+0.12,-0.85,+0.33)m rpy=(+2.5,+3.9,+81.6)deg | d0=0.90m | z_cloud=[-0.24,-0.09,+0.24]m | z_map=[-0.28,-0.11,+0.52]m
+    [INFO] [1798282915.090639648] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.39,+0.40,-0.30)m raw_rpy=(+19.7,-11.5,-81.6) | base=(+0.13,-0.84,+0.33)m rpy=(+2.5,+4.0,+81.7)deg | d0=0.89m | z_cloud=[-0.23,-0.07,+0.42]m | z_map=[-0.28,-0.11,+0.52]m
+    [INFO] [1798282916.089209056] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.23,+0.30,-0.29)m raw_rpy=(+19.0,-9.9,-81.3) | base=(+0.10,-0.65,+0.30)m rpy=(+0.8,+3.3,+81.5)deg | d0=0.71m | z_cloud=[-0.24,-0.08,+0.26]m | z_map=[-0.28,-0.11,+0.52]m
+    [INFO] [1798282918.090071360] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.19,+0.02,-0.29)m raw_rpy=(+21.5,-10.6,-82.1) | base=(+0.02,-0.16,+0.27)m rpy=(+3.0,+2.2,+82.5)deg | d0=0.30m | z_cloud=[-0.25,-0.12,+0.20]m | z_map=[-0.28,-0.11,+0.51]m
+    [INFO] [1798282920.089881376] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.24,+0.02,-0.30)m raw_rpy=(+19.3,-10.0,-83.7) | base=(-0.01,-0.12,+0.27)m rpy=(+1.0,+4.0,+83.8)deg | d0=0.28m | z_cloud=[-0.28,-0.12,+0.19]m | z_map=[-0.28,-0.11,+0.49]m
+    [INFO] [1798282922.095879744] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.24,+0.02,-0.30)m raw_rpy=(+19.0,-10.0,-82.9) | base=(-0.01,-0.12,+0.27)m rpy=(+0.9,+4.0,+83.0)deg | d0=0.28m | z_cloud=[-0.27,-0.08,+0.20]m | z_map=[-0.29,-0.11,+0.49]m
+    [INFO] [1798282924.090604512] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.22,+0.13,-0.26)m raw_rpy=(-9.3,+4.8,+22.2) | base=(-0.01,-0.13,+0.29)m rpy=(-2.1,-1.0,-24.1)deg | d0=0.29m | z_cloud=[-0.22,-0.06,+0.79]m | z_map=[-0.29,-0.11,+0.49]m
+    [INFO] [1798282926.096816512] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.22,+0.12,-0.26)m raw_rpy=(-7.6,+2.1,+18.0) | base=(-0.01,-0.15,+0.29)m rpy=(-0.5,-0.9,-19.1)deg | d0=0.31m | z_cloud=[-0.23,-0.07,+0.92]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282928.095885504] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.13,+0.05,-0.25)m raw_rpy=(-7.1,-3.0,+2.6) | base=(-0.03,-0.11,+0.29)m rpy=(-1.8,+1.3,-3.1)deg | d0=0.29m | z_cloud=[-0.28,-0.06,+0.23]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282930.096367200] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.15,+0.08,-0.26)m raw_rpy=(-7.2,-1.5,+5.8) | base=(-0.04,-0.13,+0.30)m rpy=(-1.8,+0.3,-6.4)deg | d0=0.30m | z_cloud=[-0.25,-0.06,+0.52]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282932.097539072] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.15,+0.07,-0.25)m raw_rpy=(-7.2,-1.5,+5.7) | base=(-0.03,-0.12,+0.29)m rpy=(-1.8,+0.4,-6.3)deg | d0=0.29m | z_cloud=[-0.30,-0.09,+1.02]m | z_map=[-0.30,-0.11,+0.50]m
+    [INFO] [1798282934.096408128] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.15,+0.06,-0.26)m raw_rpy=(-7.1,-1.5,+5.6) | base=(-0.02,-0.12,+0.29)m rpy=(-1.7,+0.3,-6.2)deg | d0=0.29m | z_cloud=[-0.26,-0.06,+0.32]m | z_map=[-0.30,-0.11,+0.50]m
+    [INFO] [1798282936.089582048] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.13,+0.07,-0.24)m raw_rpy=(-6.7,+0.3,+5.5) | base=(-0.04,-0.11,+0.26)m rpy=(-2.8,-1.2,-6.5)deg | d0=0.26m | z_cloud=[-0.25,-0.09,+0.57]m | z_map=[-0.30,-0.11,+0.50]m
+    [INFO] [1798282938.095661920] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.12,+0.18,-0.04)m raw_rpy=(-1.9,+0.7,+5.2) | base=(-0.06,-0.18,+0.03)m rpy=(+0.1,-5.0,-5.5)deg | d0=0.15m | z_cloud=[-0.26,-0.03,+0.44]m | z_map=[-0.30,-0.12,+0.50]m
+    [INFO] [1798282940.093489056] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.08,+0.18,-0.05)m raw_rpy=(-1.9,+0.6,+5.4) | base=(-0.09,-0.15,+0.03)m rpy=(+0.1,-4.9,-5.7)deg | d0=0.12m | z_cloud=[-0.29,+0.06,+1.60]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282982.093749792] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.08,+0.19,-0.05)m raw_rpy=(-2.0,+1.0,+5.2) | base=(-0.09,-0.16,+0.02)m rpy=(-0.3,-5.2,-5.6)deg | d0=0.14m | z_cloud=[-0.20,-0.02,+0.66]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282983.089606336] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.09,+0.17,-0.05)m raw_rpy=(-2.0,+0.8,+5.4) | base=(-0.07,-0.15,+0.03)m rpy=(-0.0,-5.0,-5.7)deg | d0=0.13m | z_cloud=[-0.16,+0.10,+1.46]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282984.093263200] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.10,+0.17,-0.04)m raw_rpy=(-1.8,+1.0,+5.4) | base=(-0.06,-0.16,+0.02)m rpy=(-0.0,-5.2,-5.8)deg | d0=0.13m | z_cloud=[-0.29,-0.07,+0.44]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282985.088934016] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.10,+0.18,-0.05)m raw_rpy=(-1.9,+1.2,+5.2) | base=(-0.08,-0.17,+0.03)m rpy=(-0.3,-5.3,-5.6)deg | d0=0.14m | z_cloud=[-0.32,-0.08,+0.65]m | z_map=[-0.29,-0.11,+0.50]m
+    [INFO] [1798282986.089357312] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.09,+0.17,-0.05)m raw_rpy=(-1.9,+0.9,+5.3) | base=(-0.08,-0.16,+0.03)m rpy=(-0.0,-5.2,-5.6)deg | d0=0.13m | z_cloud=[-0.16,+0.06,+1.36]m | z_map=[-0.29,-0.11,+0.50]m
     ```
 - **14.3 Phase 2 并发闭环最终验收（PROOF + Point-LIO）**（若 14.2 未通过则标 `SKIPPED`）：
-  - 状态：`[ ] PASS / [ ] SKIPPED / [ ] FAIL`
-  - `phase2_proof_slam_s14.log` 关键指标：`odom Hz` / `cloud Hz` / 闭环 `d0` / `NO_ORPHAN_OK` / 是否出现 `RuntimeWarning` 或振荡
-  - `PROOF summary.json` 关键指标：`duration_s` / `max_lowstate_age_ms` / `stop_reason` / 安全触发次数 / `--restore_sport` 后 `CheckMode`
-  - 关键日志片段（脱敏）：
+  - 本次小矩形的量化指标为 `[x] PASS / [ ] SKIPPED / [ ] FAIL`。**未完整验证规定边长的全程纯手动流程。** 现场确认四次右转并回到起点附近和大致原朝向，边长与朝向未精确复测。沿用受限场地，未确认达到 1.5 m 或 2 m 标准边长。操作员确认中途按过 A。
+  - PROOF 按 50 Hz 配置运行，启用 `--nav_udp --blind_only --max_vx 0.65`。实测运控使用 CPU 0–1，转发、建图和监视使用 CPU 2–3，后三者均为 `nice=5`。`[IMU_RELAY]` 首 250 帧报告 219.2 Hz，`drop_mono=0`、`drop_nan=0`。本轮未单独测量转发稳态频率。
+  - `phase2_proof_slam_s14.log` 共 210 条定位，跨度约 209 秒。`odom`、`cloud` 累计读数均在 14.2–15.4 Hz，末条均为 **15.4 Hz**。第 132、164、179、190 条转后航向为 −101.3°、+168.4°、+79.9°、−8.5°。末 14 条 `d0` 在 0.09–0.11 m，第 210 条 `base=(-0.00,+0.18,+0.01) m`，`yaw=-2.3°`，**`d0=0.11 m`**。记录中未见持续振荡或发散，`RuntimeWarning=0`。保留了初始化和盲走门控变化的两条 ROS 警告。
+  - 运控记录 4 次 `auto_engaged`，随后均有 `manual_override`。`slam_only` 按代码只发送 `nav_active=false` 和零速度。每 10 个控制周期打印一次的 170 条 AUTO 样本中，169 条显示零速度。另 1 条在切换前后显示 `vx=0.43 → 0.11 → 0.00 m/s`，与运控的速度变化率限制相符。此次未验证自主导航。
+  - `summary.json` 用 `walk_elapsed_s=108.74` 记录行走阶段时长（含站立等待），没有 `duration_s` 字段。`max_lowstate_age_ms=8.3`，未记录安全误触发，`torque_clip_ticks=0`、`soft_wall_ticks=0`。按 B 正常趴下，`stop_reason=controlled_lie_down`，运控退出码 0。
+  - 停止定位后复查 `pointlio_mapping` 与 `go2_imu_relay`，结果为 `NO_ORPHAN_OK`。现场确认趴稳后执行 `--restore_sport`，独立 `CheckMode` 确认已恢复 `mcf`。
+  - 以下为机载 `summary.json`（仅去掉支架描述中的品牌前缀）、模式切换与恢复记录，以及 `phase2_proof_slam_s14.log` 关键采样。
+    ```json
+    {
+      "stop_reason": "controlled_lie_down",
+      "walk_elapsed_s": 108.74,
+      "gate_open_pct": 0.0,
+      "torque_clip_ticks": 0,
+      "soft_wall_ticks": 0,
+      "max_tilt_deg": 8.02,
+      "max_lowstate_age_ms": 8.3,
+      "max_tau_est_nm": 14.77,
+      "max_temp_c": 37.0,
+      "calibrated_mount": {
+        "mount": "Go2 native head-top adjustable bracket (upright, centered)",
+        "pos_base_m": [
+          0.334,
+          0.017,
+          0.062
+        ],
+        "pitch_down_deg": 33.26,
+        "roll_deg": -0.96,
+        "stream_w_h_fps": [
+          424,
+          240,
+          30
+        ],
+        "fx_fy_cx_cy": [
+          211.8,
+          211.8,
+          213.2,
+          120.0
+        ],
+        "near_occlusion_pct": 0.0
+      },
+      "model_name": "student_rssm_30deg_model_8000",
+      "actor_sha256": "de3e5cc91abaa9a5effdb68d4e157db2a2435a4b48a223d1ad80fc1a9171b206",
+      "depth_encoder_sha256": "02d893855c616c559595980c569359672e8329802f5e9ce1d9999d7a3dd50cb3",
+      "blind_only": true,
+      "dry_run": false,
+      "kp": 25.0,
+      "kd": 0.5,
+      "tau_env_nm": [
+        24.0,
+        26.0,
+        35.0
+      ],
+      "max_tilt_limit_deg": 65.0,
+      "lowstate_timeout_s": 0.3
+    }
+    ```
     ```text
-    <粘贴 summary.json 与 SLAM 采样>
+    [MUX] auto_engaged (auto_mode=True, nav_age=20ms)
+    [MUX] manual_override (auto_mode=False, nav_age=40ms)
+    [50Hz] MAN  BLIND_FALLBACK | cmd=(+0.43,+0.00,+0.00) | tilt= 4.5deg | tau_pk=12.7Nm | ls=   0ms | clip=0 wall=0
+    [MUX] auto_engaged (auto_mode=True, nav_age=40ms)
+    [50Hz] AUTO BLIND_FALLBACK | cmd=(+0.11,+0.00,+0.00) | tilt= 4.2deg | tau_pk=10.6Nm | ls=   2ms | clip=0 wall=0
+    [50Hz] AUTO BLIND_FALLBACK | cmd=(+0.00,+0.00,+0.00) | tilt= 2.3deg | tau_pk= 8.1Nm | ls=   2ms | clip=0 wall=0
+    [MUX] manual_override (auto_mode=False, nav_age=20ms)
+    [MUX] auto_engaged (auto_mode=True, nav_age=0ms)
+    [MUX] manual_override (auto_mode=False, nav_age=40ms)
+    [MUX] auto_engaged (auto_mode=True, nav_age=40ms)
+    [MUX] manual_override (auto_mode=False, nav_age=20ms)
+    [LIE_DOWN] Remote B pressed -> smoothly crouching to rest...
+    [EXIT] Sending passive damping (kp=0, kd=3.0)...
+    NO_ORPHAN_OK
+    no_test_nodes
+    [MSC] Current mode: code=0, result={'form': '0', 'name': ''}
+    [MSC] SelectMode('mcf') -> code=0
+    [MSC] Verified mode: (0, {'form': '0', 'name': 'mcf'})
+    CheckMode: (0, {'form': '0', 'name': 'mcf'})
+    ```
+    ```text
+    [ENV] Overlaying CycloneDDS 0.10.x from <OVERLAY>
+    [SLAM_ONLY] Launching gyro-only IMU relay + native Foxy Point-LIO (use_imu_as_input=true) + upright Go2 base monitor (iface=eth10, cores=2-3)...
+    [INFO] [1798283267.515443872] [go2_imu_gyro_relay]: [IMU_RELAY] Ready: /utlidar/imu -> /utlidar/imu_gyro_only (gyro=PASS_VERBATIM, acc=ZERO, qos=BEST_EFFORT/50)
+    Multi thread started
+    lidar_type: 5
+    ~~~~<POINT_LIO_SOURCE>/ file opened
+    first lidar time1.79828e+09
+    [INFO] [1798283267.648041344] [laserMapping]: IMU Initializing: 1.0 %
+    [WARN] [1798283267.648259904] [laserMapping]: Reset ImuProcess
+    [INFO] [1798283267.713027520] [laserMapping]: IMU Initializing: 19.0 %
+    [INFO] [1798283267.778735392] [laserMapping]: IMU Initializing: 53.0 %
+    [INFO] [1798283267.778811840] [laserMapping]: IMU Initializing: 100.0 %
+    [INFO] [1798283268.460089216] [go2_imu_gyro_relay]: [IMU_RELAY] Streaming 219.2 Hz on /utlidar/imu_gyro_only (fwd=250, drop_mono=0, drop_nan=0)
+    [INFO] [1798283270.904442368] [proof_parkour_nav]: PROOF ParkourNavNode ready (profile=conservative, slam_only=True, lio_world_align=True, tilt=13.5deg, twist=-133.1deg, init_pitch=-6.0deg, odom=/aft_mapped_to_init, cloud=/cloud_registered)
+    [INFO] [1798283271.027510880] [proof_parkour_nav]: [SLAM] odom=14.2Hz cloud=14.2Hz | raw=(-0.17,-0.05,-0.03)m raw_rpy=(+0.2,-2.1,-2.5) | base=(-0.08,+0.14,+0.01)m rpy=(+0.7,-4.7,+2.8)deg | d0=0.02m | z_cloud=[-0.25,-0.11,+0.58]m | z_map=[-0.33,-0.33,-0.00]m
+    [INFO] [1798283272.026530176] [proof_parkour_nav]: [SLAM] odom=14.8Hz cloud=14.8Hz | raw=(-0.18,-0.03,-0.03)m raw_rpy=(+0.3,-2.1,-1.8) | base=(-0.11,+0.14,+0.00)m rpy=(+1.1,-4.8,+2.2)deg | d0=0.02m | z_cloud=[-0.29,-0.09,+0.47]m | z_map=[-0.34,-0.14,+0.39]m
+    [INFO] [1798283273.012748768] [proof_parkour_nav]: [SLAM] odom=15.0Hz cloud=15.0Hz | raw=(-0.17,-0.02,-0.03)m raw_rpy=(+0.2,-2.1,-2.0) | base=(-0.10,+0.12,-0.00)m rpy=(+1.0,-4.7,+2.3)deg | d0=0.01m | z_cloud=[-0.21,+0.05,+1.59]m | z_map=[-0.34,-0.14,+0.39]m
+    [INFO] [1798283351.062733984] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.18,-0.03,-0.03)m raw_rpy=(-0.3,-2.2,-1.3) | base=(-0.11,+0.14,+0.00)m rpy=(+0.9,-4.2,+1.6)deg | d0=0.02m | z_cloud=[-0.23,+0.02,+1.16]m | z_map=[-0.34,-0.14,+0.41]m
+    [WARN] [1798283353.975020640] [proof_parkour_nav]: PROOF gate changed -> gate_open=False; triggering instant reroute!
+    [INFO] [1798283354.061546336] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.11,-0.12,-0.22)m raw_rpy=(-1.1,-3.1,-1.2) | base=(-0.06,+0.16,+0.23)m rpy=(+1.0,-3.0,+1.6)deg | d0=0.22m | z_cloud=[-0.25,-0.12,+0.87]m | z_map=[-0.27,-0.11,+0.42]m
+    [INFO] [1798283383.068603168] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.12,-0.09,-0.24)m raw_rpy=(-0.6,-5.1,-2.2) | base=(-0.09,+0.13,+0.24)m rpy=(+2.5,-2.1,+3.0)deg | d0=0.23m | z_cloud=[-0.29,-0.11,+0.45]m | z_map=[-0.30,-0.12,+0.45]m
+    [INFO] [1798283387.064400000] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.57,-1.20,+0.28)m raw_rpy=(-3.5,-4.0,+0.4) | base=(+1.29,+0.40,+0.18)m rpy=(+0.6,-0.7,-0.1)deg | d0=1.42m | z_cloud=[-0.31,-0.18,+0.35]m | z_map=[-0.33,-0.15,+0.39]m
+    [INFO] [1798283399.065549312] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.68,-0.91,+0.19)m raw_rpy=(-0.5,+25.1,+87.2) | base=(+1.42,+0.42,+0.21)m rpy=(+1.2,-3.9,-90.2)deg | d0=1.56m | z_cloud=[-0.26,-0.13,+0.71]m | z_map=[-0.38,-0.17,+0.39]m
+    [INFO] [1798283402.062517664] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.67,-0.85,+0.15)m raw_rpy=(+5.9,+29.5,+99.3) | base=(+1.41,+0.38,+0.21)m rpy=(+1.8,-7.6,-101.3)deg | d0=1.54m | z_cloud=[-0.29,-0.13,+0.51]m | z_map=[-0.38,-0.16,+0.45]m
+    [INFO] [1798283417.072190656] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.45,+0.01,+0.11)m raw_rpy=(+5.9,+27.7,+104.3) | base=(+1.34,-0.78,+0.23)m rpy=(+2.6,-4.7,-105.8)deg | d0=1.71m | z_cloud=[-0.22,-0.14,+0.26]m | z_map=[-0.35,-0.16,+0.59]m
+    [INFO] [1798283434.073450336] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+1.10,+0.04,-0.02)m raw_rpy=(+35.9,+18.4,-162.3) | base=(+1.25,-0.89,+0.26)m rpy=(+5.3,-6.0,+168.4)deg | d0=1.70m | z_cloud=[-0.18,-0.09,+0.43]m | z_map=[-0.34,-0.14,+0.61]m
+    [INFO] [1798283441.073306528] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.25,+0.75,-0.39)m raw_rpy=(+33.7,+15.2,-161.3) | base=(+0.09,-0.76,+0.26)m rpy=(+5.9,-2.6,+166.1)deg | d0=0.94m | z_cloud=[-0.18,-0.06,+0.35]m | z_map=[-0.27,-0.12,+0.65]m
+    [INFO] [1798283449.065998304] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.16,+0.44,-0.36)m raw_rpy=(+25.3,-8.2,-78.4) | base=(-0.08,-0.71,+0.28)m rpy=(+4.0,-3.4,+79.9)deg | d0=0.88m | z_cloud=[-0.19,-0.10,+0.61]m | z_map=[-0.26,-0.12,+0.64]m
+    [INFO] [1798283455.062164256] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.49,-0.20,-0.30)m raw_rpy=(+23.2,-9.9,-76.6) | base=(-0.04,+0.21,+0.25)m rpy=(+3.9,-1.3,+77.7)deg | d0=0.26m | z_cloud=[-0.22,-0.13,+0.23]m | z_map=[-0.27,-0.12,+0.61]m
+    [INFO] [1798283460.062068320] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.17,-0.22,-0.22)m raw_rpy=(-5.0,-1.0,+8.2) | base=(-0.03,+0.31,+0.25)m rpy=(+0.1,-1.4,-8.5)deg | d0=0.31m | z_cloud=[-0.25,-0.12,+0.52]m | z_map=[-0.29,-0.12,+0.58]m
+    [INFO] [1798283462.062442560] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(+0.07,-0.21,-0.18)m raw_rpy=(-2.4,+0.0,+9.4) | base=(+0.13,+0.14,+0.25)m rpy=(+1.6,-4.0,-9.5)deg | d0=0.33m | z_cloud=[-0.29,-0.11,+0.46]m | z_map=[-0.29,-0.12,+0.58]m
+    [INFO] [1798283465.062740224] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.11,-0.12,+0.01)m raw_rpy=(-1.7,-2.1,+2.7) | base=(+0.01,+0.18,+0.01)m rpy=(+1.3,-3.3,-2.5)deg | d0=0.12m | z_cloud=[-0.27,-0.10,+0.72]m | z_map=[-0.29,-0.12,+0.58]m
+    [INFO] [1798283467.064037248] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.12,-0.11,-0.01)m raw_rpy=(-0.5,-1.6,+2.6) | base=(-0.00,+0.17,+0.01)m rpy=(+1.7,-4.5,-2.3)deg | d0=0.10m | z_cloud=[-0.19,-0.03,+1.28]m | z_map=[-0.29,-0.12,+0.58]m
+    [INFO] [1798283476.060698816] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.13,-0.11,+0.01)m raw_rpy=(-0.4,-1.4,+2.5) | base=(-0.00,+0.17,-0.00)m rpy=(+1.5,-4.7,-2.2)deg | d0=0.10m | z_cloud=[-0.29,+0.08,+0.85]m | z_map=[-0.28,-0.11,+0.57]m
+    [INFO] [1798283477.060693440] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.11,-0.11,+0.00)m raw_rpy=(-0.5,-1.4,+2.5) | base=(+0.01,+0.17,+0.01)m rpy=(+1.5,-4.7,-2.2)deg | d0=0.11m | z_cloud=[-0.23,-0.10,+0.88]m | z_map=[-0.28,-0.11,+0.57]m
+    [INFO] [1798283478.061303296] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.11,-0.11,+0.00)m raw_rpy=(-0.3,-1.3,+2.5) | base=(+0.00,+0.16,+0.01)m rpy=(+1.5,-4.9,-2.2)deg | d0=0.11m | z_cloud=[-0.26,-0.00,+0.51]m | z_map=[-0.28,-0.11,+0.57]m
+    [INFO] [1798283479.060599520] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.13,-0.10,+0.01)m raw_rpy=(-0.3,-1.4,+2.6) | base=(-0.01,+0.17,-0.01)m rpy=(+1.7,-4.8,-2.3)deg | d0=0.10m | z_cloud=[-0.29,-0.10,+0.61]m | z_map=[-0.28,-0.11,+0.57]m
+    [INFO] [1798283480.062100064] [proof_parkour_nav]: [SLAM] odom=15.4Hz cloud=15.4Hz | raw=(-0.12,-0.11,-0.00)m raw_rpy=(-0.5,-1.4,+2.6) | base=(-0.00,+0.18,+0.01)m rpy=(+1.5,-4.7,-2.3)deg | d0=0.11m | z_cloud=[-0.23,-0.09,+0.62]m | z_map=[-0.28,-0.11,+0.57]m
     ```
 
 回填完成后执行：
